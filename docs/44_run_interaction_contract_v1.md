@@ -1,7 +1,7 @@
 # Run Interaction Contract v1
 
 **Status:** binding for the CLI surface shipped in 0.5.6-0.5.7. The Python
-names are classified **experimental** (`docs/12_public_contracts_stage3_v1.md`
+names are classified **experimental** (`docs/archive/12_public_contracts_stage3_v1.md`
 rules); the wire schemas below are versioned and additive-only within v1.
 
 **Purpose.** Define how a client that did not write the simulation code -
@@ -211,7 +211,7 @@ exercise the gate with no access beyond documented contracts:
 
 | Document | Relationship |
 | --- | --- |
-| `docs/02_run_artifacts_and_state_machine_v0.md` | package layout and `INCOMPLETE` handling |
+| `docs/archive/02_run_artifacts_and_state_machine_v0.md` | package layout and `INCOMPLETE` handling |
 | `docs/43_kernel_roadmap_v1.md` | phase ordering, invariants, gates |
 | `docs/42_kernel_interface_topology_v1.md` | what an adapter and the kernel may know |
-| `docs/12_public_contracts_stage3_v1.md` | stable vs experimental classification |
+| `docs/archive/12_public_contracts_stage3_v1.md` | stable vs experimental classification |

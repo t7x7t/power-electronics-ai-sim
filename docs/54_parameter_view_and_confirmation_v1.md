@@ -9,6 +9,11 @@ confirmation recorded here is accountability for "these are the parameters I
 reviewed", not an approval of results, not a safety review, and not a
 signature.
 
+**Reader scope.** Per-parameter `review_status`
+(`unreviewed` / `reviewed` / `not_applicable`) is machine-readable evidence in
+the view envelope, not a badge the page asks anyone to read. See
+`docs/74_concept_census_v0.md`.
+
 ## Problem
 
 A user who does not read source could already run, view, and verify

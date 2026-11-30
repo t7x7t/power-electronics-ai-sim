@@ -198,4 +198,4 @@ view schema tags.
 | --- | --- |
 | `docs/44_run_interaction_contract_v1.md` | request / progress / terminal-result contract |
 | `docs/43_kernel_roadmap_v1.md` | Phase B and T3 |
-| `docs/02_run_artifacts_and_state_machine_v0.md` | failure records and `INCOMPLETE` |
+| `docs/archive/02_run_artifacts_and_state_machine_v0.md` | failure records and `INCOMPLETE` |

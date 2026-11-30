@@ -221,8 +221,8 @@ and control algorithms remain in Plant/Controller adapters.
 | 层级 | 文件 | 用途 |
 |---|---|---|
 | L0 | `general_simulation_infrastructure_and_closed_loop_phases_20260902.md` | 目标、边界和架构原则 |
-| L1 | `docs/01_architecture_contracts_v0.md` | Plant、Controller、Runner 和时间因果契约 |
-| L1 | `docs/02_run_artifacts_and_state_machine_v0.md` | 运行产物、状态机、Hash 和证据规则 |
+| L1 | `docs/archive/01_architecture_contracts_v0.md` | Plant、Controller、Runner 和时间因果契约（已归档；现行契约见 `docs/68`） |
+| L1 | `docs/archive/02_run_artifacts_and_state_machine_v0.md` | 运行产物、状态机、Hash 和证据规则（已归档；现行契约见 `docs/44`、`docs/68`） |
 | L1 | `docs/03_agent_operating_policy_v0.md` | Agent 权限、工作流、停止条件和人工审批 |
 | L1 | `docs/archive/04_mvp_implementation_plan_v0.md` | MVP 范围、任务、验收和迁移顺序 |
 | L1 | `docs/43_kernel_roadmap_v1.md` | 内核阶段路线图：顺序、阶段门、不变量与待决事项 |

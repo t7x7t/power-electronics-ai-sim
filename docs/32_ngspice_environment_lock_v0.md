@@ -27,8 +27,8 @@ window and ignore batch output. Discovery prefers the sibling
 `ngspice_con.exe` and records the substitution. Passing the GUI executable
 directly is accepted only with an explicit limitation.
 
-Until a verified version is recorded, the real-backend surface remains
-`Partial` in `docs/00_project_backlog_v0.md`.
+With the verified version recorded above, the real-backend surface is no longer
+`Partial`.
 
 ## Discovery order
 

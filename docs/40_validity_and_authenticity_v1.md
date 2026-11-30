@@ -4,8 +4,13 @@
 (validity) layer and authenticity Level 1 (Git anchor). It is an engineering
 evidence contract, not a physical, thermal, hardware, or product claim.
 
+**Reader scope.** The `none` / `L1_pending` / `L1_anchored` trust levels are
+machine-readable; no page or summary line shows the token, and what a reader
+sees is the claim conclusion and its limits. See
+`docs/74_concept_census_v0.md`.
+
 **Related documents:** `docs/06_constraint_assurance_v0.md`,
-`docs/16_stage6_safety_validity_qualification_v1.md`,
+`docs/archive/16_stage6_safety_validity_qualification_v1.md`,
 `docs/22_stage12_evidence_levels_v1.md`,
 `docs/39_credibility_assurance_v0.md`.
 

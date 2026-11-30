@@ -6,6 +6,11 @@ additive modules. The applicability layer and authenticity Level 1 are now
 implemented; see `docs/40_validity_and_authenticity_v1.md`. It is not a
 physical, thermal, hardware, or product claim.
 
+**Reader scope.** The `credible` / `limited` / `unknown` / `not_credible`
+assessment is an input to the claim derivation, not a label the page asks anyone
+to interpret. It travels in `claim.inputs.credibility`; the reader-facing form
+is the `narrowed_by` sentence it produces. See `docs/74_concept_census_v0.md`.
+
 ## 1. Three different questions
 
 "Credibility" mixes three questions that need separate answers:

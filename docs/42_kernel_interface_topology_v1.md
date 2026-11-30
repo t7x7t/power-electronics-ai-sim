@@ -5,7 +5,12 @@ question: *is the kernel shaped correctly for an interface-based plug-in model
 covering both agents and physical simulators, and where is it redundant or
 incomplete?*
 
-**Related:** `docs/12_public_contracts_stage3_v1.md`,
+**Reader scope.** The `reference` / `third-party` / `fixture` trust levels are
+machine-readable classification, not a user-facing badge; they decide what may
+be exported and compared, and a reader sees only the resulting claim limits.
+See `docs/74_concept_census_v0.md`.
+
+**Related:** `docs/archive/12_public_contracts_stage3_v1.md`,
 `docs/15_runner_modular_api_v1.md`, `docs/37_user_discovery_backlog_v1.md`
 (UD-04), `docs/41_kernel_compatibility_surface_v1.md`.
 

@@ -22,11 +22,11 @@
 | 9 | 验收判定 | `spec_check.py` 的 `verdict` | `pass / fail / unknown` | `summary` 第二句（`demo.js:593-595`） | 是 |
 | 10 | 指标不可测原因 | `summary_metrics.py` 的 `*_REASON` 常量 | `reference_not_recorded / sampling_adequacy_unknown / …` | `summary` 例外清单（`demo.js:562-566`） | 是 |
 | 11 | 控制器状态 | `identity.py` 的 `controller_baseline().status` | `not_pinned / drift / baseline_only / reviewed` | `summary` 例外清单（`demo.js:568-573`） | 是 |
-| 12 | 兼容性状态 | `compatibility.py:27` | `current / read_only / incompatible` | — | **否** |
-| 13 | 证明锚点等级 | `attestation.py:49` | `none / L1_pending / L1_anchored` | — | **否** |
-| 14 | 装置信任级别 | `plant_registry.py:52` | `reference / third-party / fixture` | — | **否** |
-| 15 | 参数评审状态 | `model_claim.py:42` | `unreviewed / reviewed / not_applicable` | —（只作为 applicability finding 的自由文本出现） | **否** |
-| 16 | 可信度评估状态 | `credibility.py:48` | `pass / limited / fail / unknown` | —（已被折进 `claim.narrowed_by` 的句子） | **否** |
+| 12 | 兼容性状态 | `compatibility.py:27` | `current / read_only / incompatible` | 仅机器：`inspect-run` 的 `summary.compatibility`、`parameter-view` 的 `package.compatibility` | 仅机器 |
+| 13 | 证明锚点等级 | `attestation.py:49` | `none / L1_pending / L1_anchored` | 仅机器：`verify-attestation` 的 JSON 输出 | 仅机器 |
+| 14 | 装置信任级别 | `plant_registry.py:52` | `reference / third-party / fixture` | 仅机器：`list-plants` 与 `manifest.plant.trust_level` | 仅机器 |
+| 15 | 参数评审状态 | `model_claim.py:42` | `unreviewed / reviewed / not_applicable` | 仅机器：`parameter-view` 的逐参数 `review_status`（`parameter_view.py:101,133`） | 仅机器 |
+| 16 | 可信度评估状态 | `credibility.py:48` | `pass / limited / fail / unknown` | 仅机器：`claim.inputs.credibility`（`claim.py:229`）；人的一侧只看到它生成的 `narrowed_by` 句子 | 仅机器 |
 
 ## 2. 已确认的三条结论（都可复核）
 
@@ -34,9 +34,16 @@
    （evidence / claim / acceptance），其余是标题 chip 与例外清单里的原因。
    所以"删冗余"的主战场不在前端，而在**文档与内部概念暴露**。
 
-2. **5 套词表零渲染点**（#12–#16）。它们仍在代码里产生值，也可能出现在 JSON 信封里，
-   但**没有任何界面显示它们**。后果是文档在向读者解释一堆他永远不会看到的概念——
-   这正是"说不出哪里不融洽"的来源。
+2. **有 5 套词表只出现在机器信封里，人看到的位置一处都没有**（#12–#16）。
+   它们确实会出现在 CLI/服务的 **JSON** 里（agent 消费），但**没有任何策展位置展示它们**：
+   没有 chip、没有 summary 行、没有例外清单项。后果是文档在向读者解释一堆他
+   不会主动看到的概念——这正是"说不出哪里不融洽"的来源。
+
+   **口径修正（2026-11-30）**：本表初版把这 5 套写成"零渲染点"，那是错的——
+   `parameter-view` 的 `review_status`、`claim.inputs.credibility`、`inspect-run` 的
+   `compatibility` 都在机器 JSON 里。正确的区分不是"有没有渲染"，而是
+   **"人看的策展位置 / 只给机器读的信封"**。这个区分才是设计边界：人只看三句话，
+   agent 照旧拿到全部字段。
 
 3. **`limited` 一词至少 5 处含义不同**：证据封顶（#1）、可信度受限（#16）、
    预检门降级（#7）、环境不完整（`environment.py:289` 的 `partial` 相邻语义）、
@@ -48,7 +55,7 @@
 | 动作 | 对象 | 证据 | 风险 |
 | --- | --- | --- | --- |
 | 下线展示位（保留代码） | 标题 chip 的 `qualification` 与 `工作树` | `demo.js:215-216`；两者已以句子形式出现在 `claim.narrowed_by`（`claim.py:262-298`） | 低。chip 还提供 hover 来源说明，需保留可展开的"依据" |
-| 合并文档 | 所有解释 #12–#16 的段落 | 零渲染点 | 低。但 `docs/52`（授权）与 `docs/34`（pyspice）被测试/发布脚本直接引用，不可动 |
+| 合并文档 | 所有把 #12–#16 当成"用户概念"解释的段落 | 这 5 套只出现在机器 JSON（§2 第 2 条） | 低。但 `docs/52`（授权）与 `docs/34`（pyspice）被测试/发布脚本直接引用，不可动 |
 | 合并表达 | 把 `partial` / `limited` 在**用户可见处**统一成一句"这次检查没做完" | `checks.py:73`、`runtime.py:1424`、`timebase` 无关 | 中。需要先决定"哪一层负责说这句话"，否则只是换个词 |
 
 ## 4. 下一步
@@ -222,6 +229,8 @@
 | 归档 | `00`、`01`、`02`、`12`、`16`、`17`、`18`、`19`、`62` 共 9 份（`git mv` → `docs/archive/`） | 逐份检查"是否独占某个信封标签"→ 全部 `unique=[]`；"是否独占某个子命令"→ 仅 `00` 独占 `git-status`，已先补进 `README.md` |
 | 补文档 | `git-status`、`audit-reproducibility`（别名 `reproducibility-audit`）、`cross-machine-evidence` | 归档后 `test_every_subcommand_is_documented` 检出这 3 个失去文档证据；已补进 `README.md` 相应小节 |
 | 索引 | `docs/archive/README.md` | 9 行新增，逐份写"为什么归档 / 现行替代" |
+| 加读者边界 | `docs/47`（兼容性）、`docs/39`（可信度）、`docs/54`（参数评审）、`docs/40`（证明锚点）、`docs/42`（装置信任） | 各加一段 `**Reader scope.**`：这些词表是机器判据，人看到的是 `claim` 一句话 |
+| 修正悬挂引用 | 8 份文档中 10 处指向旧路径的引用改为 `docs/archive/…`；`docs/32` 删掉一句"待录入已验证版本"的过时断言（版本已录入） | `docs/32` 的句子与同文件上方 41 的版本表直接矛盾 |
 
 **没有做的事**：0 个 `合并到` 建议（普查未发现两处定义同一权威概念），因此本轮**没有合并任何文档**；
 信封层面 0 个无消费者，因此**没有下线任何信封**。
@@ -230,4 +239,4 @@
 已验证工具链版本组合 `08↔28`、能力边界总述 `58↔69`。它们是"同一概念两处表述"，
 但两份都还在被使用，合并需要先决定谁留下——这是**下一步**的事，不属于归档。
 
-统计：16 套词表（11 有界面消费者 / 5 零渲染点）/ 46 个信封（43 有消费者 / 3 仅测试 / 0 无）/ 67 份文档（保留 58 / 合并 0 / 归档 9 / 未确认 0）。
+统计：16 套词表（11 有策展展示位 / 5 仅机器信封）/ 46 个信封（43 有消费者 / 3 仅测试 / 0 无）/ 67 份文档（保留 58 / 合并 0 / 归档 9 / 未确认 0）。

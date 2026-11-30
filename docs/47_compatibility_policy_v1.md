@@ -10,6 +10,12 @@ requirements handoff. The **schema migration registry exists as of schema
 `0.2`** (§5): the compatibility verdict now distinguishes an older package with
 a registered path from one without.
 
+**Reader scope.** The `current` / `read_only` / `incompatible` verdicts are a
+machine-readable reading, not a label the page asks anyone to interpret: no chip
+or summary line shows the word itself, and what a reader sees is the one-line
+conclusion in `claim` with its `narrowed_by` list. See
+`docs/74_concept_census_v0.md`.
+
 ## 1. Decisions
 
 ### D3 - explicit discovery root
@@ -160,5 +166,5 @@ readability, discovery, the unchanged same-commit payload, and both the
 | --- | --- |
 | `docs/43_kernel_roadmap_v1.md` | Phase C, D3/D4, T4 |
 | `docs/44_run_interaction_contract_v1.md` | `list-runs` and `inspect-run` surfaces |
-| `docs/02_run_artifacts_and_state_machine_v0.md` | immutable packages |
+| `docs/archive/02_run_artifacts_and_state_machine_v0.md` | immutable packages |
 | `docs/08_ci_and_tested_environment_v0.md` | tested environment and extras |

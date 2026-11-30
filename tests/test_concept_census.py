@@ -85,16 +85,17 @@ def test_the_census_still_names_every_value(
     )
 
 
-def test_the_census_records_the_zero_render_point_finding() -> None:
-    """The one actionable finding must stay stated, not drift into silence."""
+def test_the_census_records_the_machine_only_finding_and_its_correction() -> None:
+    """The finding, and the correction that narrowed it, must both stay."""
 
     text = _census_text()
-    assert "零渲染点" in text, (
-        "the census exists to record which vocabularies no reader ever sees; "
-        "that finding must stay in the document"
+    assert "只出现在机器信封里" in text, (
+        "the distinction that matters is curated-human vs machine-only; 'rendered or not' "
+        "was too coarse because every vocabulary reaches some JSON envelope"
     )
-    assert "5 套零渲染点" in text or "5 套" in text, (
-        "the count of zero-render-point vocabularies must stay explicit"
+    assert "口径修正" in text, (
+        "five rows were once called 'zero render points' and that was wrong; a reader who "
+        "saw the earlier wording elsewhere must find the correction here"
     )
 
 
