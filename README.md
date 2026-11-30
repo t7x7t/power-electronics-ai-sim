@@ -98,6 +98,12 @@ the constraints that must survive the transfer — see
 The current contracts are registered in
 [docs/68_envelope_registry_v1.md](docs/68_envelope_registry_v1.md).
 
+Which level vocabularies exist, which of them a reader actually ever sees, and
+which are internal only is recorded once, with evidence, in
+[docs/74_concept_census_v0.md](docs/74_concept_census_v0.md). It exists so that
+a new status word has to be justified against a reader rather than added by
+reflex.
+
 ## Quick start (installed package)
 
 A user who does not read source can run, view, and verify with three documented

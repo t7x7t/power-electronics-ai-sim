@@ -64,14 +64,11 @@ release step.
 
 ## 3. 已验证的 CI 环境（Verified CI Environment）
 
-The v0 test suite was verified locally with this recommended environment:
-
-```text
-Python 3.12.7
-pytest 7.4.4
-jsonschema 4.23.0
-numpy 1.26.4
-```
+The v0 test suite was verified locally with the exact versions recorded in
+[`docs/28_release_toolchain_policy_v0.md`](28_release_toolchain_policy_v0.md)
+(Python, pytest, jsonschema, numpy). That document is the single authority for
+the values; this one records only what CI *does* with them, so a version bump
+never has to be applied in two places and the two cannot drift apart.
 
 `requirements-tested.txt` records the package pins. These pins are a tested
 reference combination, not a claim that every platform is equivalent. The
