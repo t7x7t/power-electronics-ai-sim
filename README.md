@@ -93,7 +93,10 @@ test that proves it.
 
 For maintainer handover — goals, stage history, evidence caps, known debt, and
 the constraints that must survive the transfer — see
-[docs/62_project_handover_v1.md](docs/62_project_handover_v1.md).
+[docs/archive/62_project_handover_v1.md](docs/archive/62_project_handover_v1.md)
+(archived; its self-described state and interface paths were superseded).
+The current contracts are registered in
+[docs/68_envelope_registry_v1.md](docs/68_envelope_registry_v1.md).
 
 ## Quick start (installed package)
 
@@ -519,6 +522,17 @@ pe-sim list-plants
 schedule and config keys, trust level, export eligibility - without importing
 the plant implementations.
 
+To know whether the checkout is ready for a formal comparison before starting
+one, ask about the worktree instead of guessing:
+
+```powershell
+pe-sim git-status .
+```
+
+`git-status` reports the branch, commit, and working-tree state the same way a
+run records them; it does not modify the repository and does not decide whether
+a run is allowed.
+
 ## Watching or cancelling a run
 
 A client that did not write the simulation code can follow a run and stop it
@@ -643,6 +657,19 @@ Three properties are machine checked rather than left to convention:
   package adds `unsupported` with an `unknown` outcome.
   `scripts/upgrade_check.ps1` installs the checkout into an isolated
   environment and exercises this against a package produced by v0.5.9.
+
+Two adjacent commands answer the same question at a larger scale, and both are
+read-only:
+
+```powershell
+# Pairwise reproducibility across a set of packages on this machine.
+pe-sim audit-reproducibility runs/a runs/b runs/c          # alias: reproducibility-audit
+# One matrix across machines, from attestations that were already collected.
+pe-sim cross-machine-evidence runs/a runs/b --json
+```
+
+Neither decides that a result is trustworthy; they report which pairs agree and
+which comparisons exist at all.
 
 See
 [docs/41_kernel_compatibility_surface_v1.md](docs/41_kernel_compatibility_surface_v1.md).
