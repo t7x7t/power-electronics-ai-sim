@@ -35,7 +35,7 @@ python -m pytest -q --basetemp .tmp\pytest-baseline
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | 三个渲染器中立契约 | `src/pe_sim/topology.py`、`traces.py`、`outputs.py`                                                                                                                           | 拓扑图、时间序列、结构化输出；都带版本与校验                                                     |
 | 离线导出器         | `pe-sim export-workbench <run_dir> <destination>`                                                                                                                                 | 校验发布状态与包摘要后，把一次**已发布**运行投影成三份 JSON（离线产物；服务不依赖它）                                |
-| 回环只读服务       | `pe-sim visualization-serve --runs-root <dir>`                                                                                                                                    | `GET /health`、`/v1/discovery`、`/v1/runs/<id>/{topology,trace,outputs,parameters,review}`；`--host` 缺省 `127.0.0.1`、`--port` 缺省 `8765`（`cli.py:1050-1051`）；响应由 run 包**现场构造**（`load_run_workbench_contracts()`），**不读**导出器写的三份 JSON |
+| 回环只读服务       | `pe-sim visualization-serve --runs-root <dir>`                                                                                                                                    | `GET /health`、`/v1/discovery`、`/v1/runs/<id>/{topology,trace,outputs,parameters,review,summary}`；`--host` 缺省 `127.0.0.1`、`--port` 缺省 `8765`（`cli.py:1050-1051`）；响应由 run 包**现场构造**（`load_run_workbench_contracts()`），**不读**导出器写的三份 JSON |
 | 示例消费者         | `examples/visualization_consumer/`                                                                                                                                                | `index.html`（无依赖浏览器页）+ `verify_contracts.py`（stdlib 校验脚本）                     |
 | 测试               | `tests/test_visualization_service*.py`、`test_workbench_export*.py`、`test_stage11_minimum_core.py`、`test_topology_descriptor.py`、`test_traces.py`、`test_outputs.py` | 覆盖完整性、路径穿越、CORS、只读、篡改拒绝                                                       |
 
@@ -323,6 +323,8 @@ python examples/visualization_consumer/verify_contracts.py --directory .tmp\visu
 - 清单：`pe-sim list-runs`（`pe-sim.run-catalog.v1`），它包含失败与 `INCOMPLETE`；
 - 详情：`visualization-serve` 的 discovery 与服务路由，只覆盖"可展开"的 run；
 - 三分组（可引用 / 仅探索 / 不可用）必须是 catalog 字段的**确定性函数**，映射规则写进 D1；界面不得引入 catalog 里没有的状态词。
+
+**与本节的关系**：`GET /v1/runs/<id>/summary`（2026-11-30 新增）不违反本裁定——它只服务**已发布且已校验**的包（`_safe_run_dir` 加清单身份核对），返回的是文档化的只读信封 `pe-sim.run-summary.v1`（`is_evidence` 恒为 `false`），不暴露运行中、未发布或任意文件；失败 run 的清单仍只来自 catalog。
 
 **依据**：
 

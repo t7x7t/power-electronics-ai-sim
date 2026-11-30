@@ -35,8 +35,8 @@ REQUIRED_IDS = (
     "app-bar-status", "fleet-groups", "detail", "run-title", "error-region",
     "panel-rack", "live-region",
 )
-PANEL_NAMES = frozenset({"provenance", "topology", "trace", "outputs", "parameters", "review"})
-PANEL_NEEDS = frozenset({"trace", "topology", "outputs", "parameters", "review"})
+PANEL_NAMES = frozenset({"provenance", "topology", "trace", "outputs", "parameters", "review", "summary"})
+PANEL_NEEDS = frozenset({"trace", "topology", "outputs", "parameters", "review", "summary"})
 PANELS_MARKER = "demo-panels-v1"
 PROVENANCE_EXEMPT = frozenset({"LICENSES.md", "README.md"})
 #: ``__future__`` is a compiler directive, not a runtime dependency.
@@ -131,7 +131,7 @@ def test_panels_manifest_is_the_single_source_of_the_builtins() -> None:
     assert isinstance(panels, list) and panels, f"panels must be a non-empty list; got {panels!r}"
     ids = [panel.get("id") for panel in panels]
     assert len(ids) == len(set(ids)), f"panel ids must be unique; got {ids}"
-    assert set(ids) == PANEL_NAMES, f"expected the six builtins {sorted(PANEL_NAMES)}; got {sorted(map(str, ids))}"
+    assert set(ids) == PANEL_NAMES, f"expected the builtins {sorted(PANEL_NAMES)}; got {sorted(map(str, ids))}"
     for panel in panels:
         needs = panel.get("needs")
         assert isinstance(needs, list) and needs, f"{panel.get('id')}: needs must be non-empty; got {needs!r}"
@@ -194,7 +194,7 @@ def test_verify_panels_accepts_a_custom_entry_and_scans_it_for_network_tokens(tm
         [sys.executable, str(ROOT / "verify_panels.py"), str(target)],
         capture_output=True, text=True, encoding="utf-8", timeout=60,
     )
-    assert ok.returncode == 0 and "7 panels" in ok.stdout, (
+    assert ok.returncode == 0 and f"{len(data['panels'])} panels" in ok.stdout, (
         f"a valid custom entry must be accepted; rc={ok.returncode}; out={ok.stdout!r}"
     )
     entry.write_text("export default () => fetch('/x');\n", encoding="utf-8")
@@ -460,3 +460,145 @@ def test_live_fold_never_invents_a_status() -> None:
 def test_demo_cmd_contains_the_double_click_contract(needle: str) -> None:
     text = _read_text(ROOT / "demo.cmd")
     assert needle in text, f"demo.cmd must contain {needle!r}; got:\n{text}"
+
+
+# --- G. the summary plane renders a conclusion plus its exceptions --------------
+#
+# The renderer is pure JavaScript and this suite may not start a browser, add a
+# Node build step, or take a JS engine dependency (``docs/70`` section 12.1:
+# rendering is verified as a deterministic artifact, not by running a page).
+# The checks below therefore assert on the renderer's source: the exact
+# templates it emits for each exception kind, and the fields it must never
+# touch.  A ``vm``/``eval`` route was rejected because it needs Node.
+
+
+def _js_function(js: str, name: str) -> str:
+    """Return the source of one top-level ``function name(...)`` in demo.js."""
+
+    match = re.search(rf"function {re.escape(name)}\(.*?\n\}}\n", js, re.DOTALL)
+    assert match, f"demo.js must define a top-level function {name}()"
+    return match.group(0)
+
+
+def _summary_sources() -> tuple[str, str]:
+    js = _read_text(ROOT / "demo.js")
+    return _js_function(js, "summaryPanel"), _js_function(js, "summaryExceptions")
+
+
+def _verify_panels_module():
+    path = ROOT / "verify_panels.py"
+    spec = importlib.util.spec_from_file_location("verify_panels_under_test", path)
+    assert spec is not None and spec.loader is not None, f"cannot load {path}"
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_summary_plane_is_declared_and_the_manifest_ships_the_panel() -> None:
+    """A plane missing from ``PANEL_NEEDS`` is dropped by ``normalizePanels``."""
+
+    declared = re.search(r"const PANEL_NEEDS = \[(.*?)\];", _read_text(ROOT / "demo.js"), re.DOTALL)
+    assert declared, "demo.js must declare the closed plane vocabulary in PANEL_NEEDS"
+    planes = re.findall(r'"([a-z]+)"', declared.group(1))
+    assert "summary" in planes, f"PANEL_NEEDS must list the summary plane; got {planes}"
+
+    data = json.loads(_read_text(ROOT / "panels.json"))
+    panels = {panel.get("id"): panel for panel in data["panels"]}
+    assert "summary" in panels, f"panels.json must ship the summary panel; got {sorted(map(str, panels))}"
+    assert panels["summary"].get("needs") == ["summary"], "the panel reads exactly one plane"
+    assert panels["summary"].get("title") == "结论与例外", "the title states the panel's two halves"
+    assert "entry" not in panels["summary"], "the built-in summary panel renders in demo.js, not an entry module"
+
+
+def test_verify_panels_accepts_the_manifest_now_that_summary_is_a_plane() -> None:
+    module = _verify_panels_module()
+    problems = module.check(ROOT / "panels.json")
+    assert problems == [], "panels.json must stay valid: " + "; ".join(problems)
+    assert "summary" in module.NEEDS, (
+        "verify_panels.py holds the closed vocabulary; a plane PANEL_NEEDS accepts must be accepted there too"
+    )
+
+
+def test_demo_js_fetches_the_summary_plane_when_a_run_is_selected() -> None:
+    js = _read_text(ROOT / "demo.js")
+    assert "summary: [`${base}/summary`, true]" in js, (
+        "selectRun must request /v1/runs/<runId>/summary through the same PLANS table as review/parameters"
+    )
+    assert "summary: summaryPanel" in js, "the built-in renderer must be reachable from RENDERERS"
+
+
+def test_summary_panel_states_the_clean_case_instead_of_an_empty_list() -> None:
+    """With no exception the panel prints one sentence, never an empty ``<ul>``."""
+
+    body, _exceptions = _summary_sources()
+    assert "无例外项（其余检查均通过）" in body, "the clean case is a sentence, not a silently empty list"
+    assert "exceptions.length" in body, "the clean case must branch on the exception count"
+    assert "<ul>" in body and "<li>" in body, "each exception is one list item"
+
+
+@pytest.mark.parametrize(
+    ("label", "template", "reason_key"),
+    (
+        ("gate", "gate ${dash(gate.gate_id)}: ${dash(gate.status)}", None),
+        ("analysis", "analysis ${dash(match.kind)}: ${dash(match.verdict)}（", "match.reason"),
+        ("metric", "metric ${name}: 无法计算（", "entry.reason"),
+        ("consistency", "不一致 ${dash(issue.field)}：manifest 与 ${dash(issue.source)} 不同", None),
+        ("controller", "controller ${dash(controller.id)}: ", "controller.reason"),
+        ("narrowed", "限制：", None),
+    ),
+    ids=["gate", "analysis", "metric", "consistency", "controller", "narrowed"],
+)
+def test_summary_panel_lists_each_exception_kind_with_its_reason(
+    label: str, template: str, reason_key: str | None
+) -> None:
+    _body, exceptions = _summary_sources()
+    assert template in exceptions, f"the {label} exception line is missing its template {template!r}"
+    if reason_key is not None:
+        assert reason_key in exceptions, f"the {label} exception line must carry {reason_key}, not just a verdict"
+
+
+def test_summary_exceptions_flag_only_the_non_passing_rows() -> None:
+    """Every filter here is the difference between "reading" and "conclusion"."""
+
+    _body, exceptions = _summary_sources()
+    assert 'gate.status === "pass"' in exceptions, "passing gates are not exceptions"
+    assert 'gate.status === "not_applicable"' in exceptions, (
+        "a gate that does not apply to this run mode is a recorded fact, not a defect to fix"
+    )
+    assert 'match.declared === true && match.verdict !== "pass"' in exceptions, (
+        "analysis_match is an exception only when it was declared and is not pass"
+    )
+    assert "entry.value !== null && entry.value !== undefined" in exceptions, (
+        "only a null metric value is an exception; a computed 0 is a result"
+    )
+    assert "controller.reviewed !== true" in exceptions, "an unreviewed controller is always an exception"
+    assert "Array.isArray(claim.narrowed_by)" in exceptions, "every narrowing reason is listed verbatim"
+
+
+def test_parameters_panel_keeps_the_claim_block_when_no_groups_are_recorded() -> None:
+    """Regression: ``if (!groups.length) return`` also hid the claim block."""
+
+    body = _js_function(_read_text(ROOT / "demo.js"), "parametersPanel")
+    assert "未记录参数组" in body, "an empty group list must still be reported in place"
+    assert "if (!groups.length) return" not in body, (
+        "the empty-group case must not return early; it used to drop the claim with it"
+    )
+    guards = [line for line in body.splitlines() if "return errorBox" in line]
+    assert len(guards) == 1, f"the failure guard is the only early return; got {guards}"
+    assert "const claimBlock = claimKeys.length ?" in body, "the claim block is built independently of the groups"
+    tail = [line.strip() for line in body.splitlines() if line.strip()][-2]
+    assert tail.startswith("return head + groupBlock + claimBlock"), (
+        f"the final render must always include the claim block; got {tail[:80]!r}"
+    )
+
+
+def test_summary_panel_never_becomes_a_field_dump() -> None:
+    body, exceptions = _summary_sources()
+    combined = body + exceptions
+    for raw in ("package_sha256", "sources", "samples", "is_evidence", "metrics_source", "lineage", "sampling", "window"):
+        assert raw not in combined, f"the summary panel must not surface the raw field {raw!r}"
+    assert "<dl" not in combined and 'class="kv"' not in combined, (
+        "the whole envelope must not be flattened into a key/value list"
+    )
+    assert "JSON.stringify" not in combined, "no serialized envelope may be printed"
+

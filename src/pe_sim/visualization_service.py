@@ -14,6 +14,7 @@ from .claim import CLAIM_SCHEMA
 from .outputs import OUTPUT_SCHEMA_VERSION
 from .parameter_view import PARAMETER_VIEW_SCHEMA, ParameterViewError, build_parameter_view
 from .review import REVIEW_SCHEMA, ReviewError, build_run_review, render_markdown, render_text
+from .run_summary import RUN_SUMMARY_SCHEMA, build_run_summary
 from .topology import TOPOLOGY_SCHEMA
 from .traces import TRACE_SCHEMA_VERSION
 from .workbench_export import WorkbenchExportError, load_run_workbench_contracts
@@ -183,6 +184,7 @@ def create_server(runs_root: str | Path, host: str = "127.0.0.1", port: int = 87
                         "parameters": PARAMETER_VIEW_SCHEMA,
                         "claim": CLAIM_SCHEMA,
                         "review": REVIEW_SCHEMA,
+                        "summary": RUN_SUMMARY_SCHEMA,
                     },
                     "runs": _published_runs(root),
                 })
@@ -235,6 +237,17 @@ def create_server(runs_root: str | Path, host: str = "127.0.0.1", port: int = 87
                         )
                 except ReviewError as exc:
                     raise _error(HTTPStatus.UNPROCESSABLE_ENTITY, "invalid_run", str(exc)) from exc
+                return
+            if len(parts) == 5 and parts[:3] == ["", "v1", "runs"] and parts[4] == "summary":
+                # Reading surface: the documented run-summary envelope, built
+                # from an already published package.  A directory that is not
+                # a run package raises RunInspectionError (a ValueError), so
+                # do_GET maps it onto ``422 invalid_run``; nothing is written.
+                run_id = unquote(parts[3])
+                summary = build_run_summary(_safe_run_dir(root, run_id))
+                if summary.get("run_id") != run_id:
+                    raise _error(HTTPStatus.NOT_FOUND, "run_not_found", "published run was not found")
+                self._send(HTTPStatus.OK, summary)
                 return
             if len(parts) == 5 and parts[:3] == ["", "v1", "runs"] and parts[4] in _PLANES:
                 run_id = unquote(parts[3])

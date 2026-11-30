@@ -1,7 +1,8 @@
 "use strict";
 /*
  * 本文件只是消费者：不持有 Runner/Plant，不写 run 包，不保存或生成证据。
- * 它只读取同源 catalog.json 与只读服务的五个平面，把契约字段渲染成可审计的 DOM。
+ * 它只读取同源 catalog.json 与只读服务的各个平面，把契约字段渲染成可审计的 DOM。
+ * 平面清单（PANEL_NEEDS）是封闭词表：新增平面必须先在此登记，清单里的 needs 才生效。
  * 所有渲染都是纯函数：没有随机数、没有时钟、没有动画、没有基于时间的 ID。
  */
 
@@ -9,7 +10,7 @@ const SERVICE = (new URLSearchParams(window.location.search).get("service") || "
 /* 面板清单是唯一事实来源；下面的内置描述只在清单缺失/损坏时保证宿主仍可启动。 */
 const PANELS_FILE = "panels.json";
 const PANELS_MARKER = "demo-panels-v1";
-const PANEL_NEEDS = ["trace", "topology", "outputs", "parameters", "review"];
+const PANEL_NEEDS = ["trace", "topology", "outputs", "parameters", "review", "summary"];
 const PANEL_ID_RE = /^[a-z][a-z0-9-]{1,39}$/;
 const PANEL_ENTRY_RE = /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\.js$/;
 const DEFAULT_PANELS = [
@@ -229,7 +230,7 @@ const loadingPanels = () => panelIds().forEach((name) => setPanel(name, '<p clas
 const okValue = (result) => (result && result.status === "fulfilled" ? result.value : null);
 
 /* ---------------- 受控面板扩展点：清单 → 挂载 → 逐格隔离渲染 ---------------- */
-const RENDERERS = { provenance: provenancePanel, topology: topologyPanel, trace: tracePanel, outputs: outputsPanel, parameters: parametersPanel, review: reviewPanel };
+const RENDERERS = { provenance: provenancePanel, topology: topologyPanel, trace: tracePanel, outputs: outputsPanel, parameters: parametersPanel, review: reviewPanel, summary: summaryPanel };
 
 /* 纯校验：不合规条目被丢弃并计数，宿主绝不因为一条坏数据而启动失败。 */
 function normalizePanels(raw) {
@@ -508,7 +509,6 @@ function parametersPanel(result) {
   const view = result.value || {};
   const viewSet = view.parameter_set || {};
   const groups = Array.isArray(viewSet.groups) ? viewSet.groups : [];
-  if (!groups.length) return '<p class="empty-state">parameter_set 没有参数组。</p>';
   const pack = view.package || {};
   const head = `<p><small>digest <span class="mono">${esc(dash(viewSet.digest))}</span> · manifest <span class="mono">${esc(dash(pack.manifest_sha256))}</span> · package <span class="mono">${esc(dash(pack.package_sha256))}</span> · source_commit <span class="mono">${esc(dash(pack.source_commit))}</span></small></p>`;
   const details = groups.map((group) => {
@@ -519,11 +519,13 @@ function parametersPanel(result) {
     return `<details><summary>组 ${esc(dash(group.id))} · 组件 ${esc(dash(component.id))}（${esc(dash(component.kind))}，${esc(dash(component.level))}）· ${items.length} 个参数</summary>` +
       `<table><thead><tr><th>参数</th><th>值</th><th>单位</th><th>复核</th><th>参数来源</th><th>区间</th></tr></thead><tbody>${rows}</tbody></table></details>`;
   }).join("");
+  /* 参数组是独立于 claim 的读取结果：没有参数组时只少这一块，claim 照常渲染。 */
+  const groupBlock = groups.length ? details : '<p class="empty-state">未记录参数组。</p>';
   const claim = view.claim && typeof view.claim === "object" ? view.claim : null;
   const claimKeys = claim ? Object.keys(claim) : [];
   const claimBlock = claimKeys.length ? `<details><summary>申报摘要（claim）</summary><dl class="kv">` +
     claimKeys.map((key) => `<dt>${esc(key)}</dt><dd class="mono">${esc(formatValue(claim[key]))}</dd>`).join("") + `</dl></details>` : "";
-  return head + details + claimBlock + '<p><small>range 为 null 表示契约当前实现不提供区间，不是页面缺数据。</small></p>';
+  return head + groupBlock + claimBlock + '<p><small>range 为 null 表示契约当前实现不提供区间，不是页面缺数据。</small></p>';
 }
 
 function reviewPanel(result) {
@@ -533,7 +535,72 @@ function reviewPanel(result) {
   return `<pre>${esc(text)}</pre>`;
 }
 
-/* ---------------- 选择运行：五个平面各自失败、各自呈现 ---------------- */
+/* ---------------- summary 平面：一句事实、一句目标、只列不通过的例外 ---------------- */
+/* 例外清单是"接下来要处理什么"：每条都带原因。信封其余字段留在接口侧，
+   本面板既不把它们平铺成 KV，也不转储 package_sha256 / sources / samples。 */
+const CONTROLLER_STATUS_TEXT = {
+  drift: "控制器源码已偏离记录基线",
+  baseline_only: "与记录基线一致，但没有人工复核记录",
+  not_pinned: "没有可比的控制器源码基线",
+  no_controller_recorded: "manifest 未记录 controller"
+};
+
+/* 纯函数：只读传入的信封，返回要展示的例外行（不含任何隐藏状态）。 */
+function summaryExceptions(envelope) {
+  const lines = [];
+  (Array.isArray(envelope.gates) ? envelope.gates : []).forEach((gate) => {
+    // ``not_applicable`` is a recorded fact, not a defect: a gate that does not
+    // apply to this run mode must not be presented as something to fix.
+    if (!gate || gate.status === "pass" || gate.status === "not_applicable") return;
+    lines.push(`gate ${dash(gate.gate_id)}: ${dash(gate.status)}`);
+  });
+  const match = envelope.analysis_match;
+  if (match && match.declared === true && match.verdict !== "pass") {
+    lines.push(`analysis ${dash(match.kind)}: ${dash(match.verdict)}（${shorten(match.reason || "未记录原因", 90)}）`);
+  }
+  const metrics = envelope.metrics && typeof envelope.metrics === "object" && envelope.metrics.metrics && typeof envelope.metrics.metrics === "object" ? envelope.metrics.metrics : {};
+  Object.keys(metrics).forEach((name) => {
+    const entry = metrics[name];
+    if (!entry || typeof entry !== "object" || (entry.value !== null && entry.value !== undefined)) return;
+    lines.push(`metric ${name}: 无法计算（${shorten(entry.reason || "未记录原因", 90)}）`);
+  });
+  const consistency = envelope.consistency && typeof envelope.consistency === "object" ? envelope.consistency : {};
+  (Array.isArray(consistency.issues) ? consistency.issues : []).forEach((issue) => {
+    if (!issue) return;
+    lines.push(`不一致 ${dash(issue.field)}：manifest 与 ${dash(issue.source)} 不同`);
+  });
+  const controller = envelope.controller && typeof envelope.controller === "object" ? envelope.controller : null;
+  if (controller && controller.reviewed !== true) {
+    const status = CONTROLLER_STATUS_TEXT[controller.status] || `未复核（${dash(controller.status)}）`;
+    const reason = controller.reason ? `（${shorten(controller.reason, 90)}）` : "";
+    lines.push(`controller ${dash(controller.id)}: ${status}${reason}`);
+  }
+  const claim = envelope.claim && typeof envelope.claim === "object" ? envelope.claim : {};
+  (Array.isArray(claim.narrowed_by) ? claim.narrowed_by : []).forEach((item) => {
+    lines.push(`限制：${formatValue(item)}`);
+  });
+  return lines;
+}
+
+function summaryPanel(result) {
+  if (result.status !== "fulfilled") return errorBox(failText(result.reason));
+  const envelope = result.value && typeof result.value === "object" ? result.value : {};
+  const evidence = envelope.evidence && typeof envelope.evidence === "object" ? envelope.evidence : {};
+  const claim = envelope.claim && typeof envelope.claim === "object" ? envelope.claim : {};
+  const fact = [dash(envelope.run_id), dash(envelope.status), `evidence=${dash(evidence.level)}`, `claim=${dash(claim.conclusion)}`].join(" | ");
+  const acceptance = envelope.acceptance && typeof envelope.acceptance === "object" ? envelope.acceptance : null;
+  const counts = acceptance && acceptance.counts && typeof acceptance.counts === "object" ? acceptance.counts : {};
+  const goal = acceptance
+    ? `acceptance: ${dash(acceptance.verdict)}（pass ${firstDefined(counts.pass, 0)} / fail ${firstDefined(counts.fail, 0)} / unknown ${firstDefined(counts.unknown, 0)}）`
+    : `acceptance: 未声明（${shorten(envelope.acceptance_reason || "未记录原因", 90)}）`;
+  const exceptions = summaryExceptions(envelope);
+  const body = exceptions.length
+    ? `<ul>${exceptions.map((line) => `<li>${esc(line)}</li>`).join("")}</ul>`
+    : '<p class="empty-state">无例外项（其余检查均通过）</p>';
+  return `<p class="mono">${esc(fact)}</p><p>${esc(goal)}</p>${body}`;
+}
+
+/* ---------------- 选择运行：各平面各自失败、各自呈现 ---------------- */
 async function selectRun(runId) {
   const item = state.runs.find((candidate) => candidate.entry.run_id === runId);
   if (!item) return;
@@ -552,7 +619,7 @@ async function selectRun(runId) {
   const PLANS = {
     topology: [`${base}/topology`, true], trace: [`${base}/trace`, true],
     outputs: [`${base}/outputs`, true], parameters: [`${base}/parameters`, true],
-    review: [`${base}/review`, false]
+    review: [`${base}/review`, false], summary: [`${base}/summary`, true]
   };
   const planes = neededPlanes();
   const settled = await Promise.allSettled(planes.map((plane) => request(PLANS[plane][0], PLANS[plane][1])));
