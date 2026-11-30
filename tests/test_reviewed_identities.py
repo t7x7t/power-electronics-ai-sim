@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import pytest
 
+from pe_sim import identity
 from pe_sim.identity import (
     REVIEW_IDENTITIES_SCHEMA,
+    controller_baseline,
+    controller_digest,
+    controller_sources,
     implementation_digest,
     implementation_sources,
     load_reviewed_identities,
@@ -47,6 +51,88 @@ def test_review_pin_document_has_the_expected_schema():
 
     assert document["schema"] == REVIEW_IDENTITIES_SCHEMA
     assert "ngspice-buck" in document["backends"]
+
+
+# ---------------------------------------------------------------------------
+# The controller source baseline: a drift alarm, not an approval
+# ---------------------------------------------------------------------------
+
+
+def test_the_controller_baseline_matches_the_shipped_pin():
+    status = controller_baseline()
+
+    # Shipped state: the sources match a recorded baseline that nobody signed.
+    assert status["status"] == "baseline_only"
+    assert status["reviewed"] is False
+    assert status["implementation_sha256"] == status["baseline_sha256"]
+    assert len(status["implementation_sha256"]) == 64
+    assert status["recorded_at"]
+    assert status["recorded_by"]
+
+
+def test_the_controller_digest_is_stable_and_covers_the_declared_files():
+    assert controller_digest() == controller_digest()
+    assert set(controller_sources()) == {
+        "controllers.py",
+        "builtin_controllers.py",
+        "controller_registry.py",
+    }
+
+
+def test_drift_is_reported_when_the_recorded_digest_differs(monkeypatch):
+    monkeypatch.setattr(
+        identity,
+        "load_reviewed_identities",
+        lambda: {
+            "schema": REVIEW_IDENTITIES_SCHEMA,
+            "backends": {},
+            "controller_module": {"implementation_sha256": "0" * 64},
+        },
+    )
+
+    status = controller_baseline()
+
+    assert status["status"] == "drift"
+    assert status["reviewed"] is False
+    assert status["baseline_sha256"] == "0" * 64
+
+
+def test_an_absent_controller_section_is_not_pinned(monkeypatch):
+    monkeypatch.setattr(
+        identity,
+        "load_reviewed_identities",
+        lambda: {"schema": REVIEW_IDENTITIES_SCHEMA, "backends": {}},
+    )
+
+    status = controller_baseline()
+
+    assert status["status"] == "not_pinned"
+    assert status["baseline_sha256"] is None
+
+
+def test_a_signed_record_reads_as_reviewed(monkeypatch):
+    digest = controller_digest()
+    monkeypatch.setattr(
+        identity,
+        "load_reviewed_identities",
+        lambda: {
+            "schema": REVIEW_IDENTITIES_SCHEMA,
+            "backends": {},
+            "controller_module": {
+                "implementation_sha256": digest,
+                "reviewed": True,
+                "reviewer": "project maintainer",
+                "acceptance_ids": ["stage16"],
+            },
+        },
+    )
+
+    status = controller_baseline()
+
+    assert status["status"] == "reviewed"
+    assert status["reviewed"] is True
+    assert status["reviewer"] == "project maintainer"
+    assert status["acceptance_ids"] == ["stage16"]
 
 
 def test_plant_identity_reports_the_same_review_status():

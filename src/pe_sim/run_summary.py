@@ -77,7 +77,7 @@ from typing import Any, Mapping
 
 from .catalog import CatalogError, scan_runs
 from .checks import normalize_check_level
-from .identity import load_reviewed_identities
+from .identity import controller_baseline
 from .inspection import RunInspection, RunInspectionError, inspect_run
 from .spec_check import (
     AcceptanceSpecError,
@@ -587,69 +587,92 @@ def _consistency_section(
 
 
 def _controller_section(manifest: Mapping[str, Any]) -> dict[str, Any]:
-    """Report the recorded controller identity and whether anyone reviewed it.
+    """Report two different facts about the controller, separately.
 
-    The run records a controller id and a runtime identity hash, but
-    ``reviewed_identities.json`` pins *plants*, not controllers, so today the
-    honest answer is almost always "recorded but unreviewed".  This view only
-    states that fact: refusing a formal comparison on an unreviewed controller
-    would be an execution-policy change in ``runtime``, which is frozen and
-    outside this module's remit.
+    A run records a controller id and a *configuration* digest (module + class
+    + parameters).  That digest says nothing about the source code: editing the
+    controller's body leaves it unchanged.  The source digest therefore comes
+    from the pin table, which is compared with **this checkout**.
+
+    So ``declared_hash`` answers "which controller with which parameters",
+    while ``code`` answers "does the controller source still match the recorded
+    baseline".  ``reviewed`` is a third, independent fact: whether a human
+    signed that baseline.  Collapsing them would let a matching baseline read
+    as an approval, which it is not.
     """
 
+    baseline = controller_baseline()
+    code = {
+        "digest": baseline.get("implementation_sha256"),
+        "baseline_sha256": baseline.get("baseline_sha256"),
+        "solve_path": baseline.get("solve_path"),
+        "recorded_at": baseline.get("recorded_at"),
+        "recorded_by": baseline.get("recorded_by"),
+        "reviewer": baseline.get("reviewer"),
+        "acceptance_ids": baseline.get("acceptance_ids"),
+    }
     controller = manifest.get("controller")
     if not isinstance(controller, Mapping):
         return {
             "id": None,
             "declared_hash": None,
             "pinned": None,
+            "reviewed": False,
             "status": "no_controller_recorded",
-            "reviewer": None,
-            "reviewed_at": None,
+            "code": code,
             "reason": "the manifest records no controller",
         }
-    controller_id = _text(controller.get("id"))
-    digest = _text(controller.get("hash"))
     section: dict[str, Any] = {
-        "id": controller_id,
-        "declared_hash": digest,
-        "reviewer": None,
-        "reviewed_at": None,
+        "id": _text(controller.get("id")),
+        "declared_hash": _text(controller.get("hash")),
+        "status": baseline.get("status"),
+        "code": code,
     }
-    try:
-        pins = load_reviewed_identities().get("controllers")
-    except (OSError, ValueError):  # pragma: no cover - defensive
-        pins = None
-    if not isinstance(pins, Mapping) or controller_id is None or controller_id not in pins:
+    status = baseline.get("status")
+    if status == "not_pinned":
         section.update(
             {
                 "pinned": False,
-                "status": "not_in_reviewed_identities",
+                "reviewed": False,
                 "reason": (
-                    "reviewed_identities.json has no pin for this controller; "
-                    "the recorded identity is not reviewed evidence"
+                    "reviewed_identities.json records no controller source "
+                    "baseline, so there is nothing to compare against"
                 ),
             }
         )
-        return section
-    pin = pins[controller_id]
-    entry = pin if isinstance(pin, Mapping) else {}
-    section["reviewer"] = _text(entry.get("reviewer"))
-    section["reviewed_at"] = _text(entry.get("reviewed_at"))
-    expected = _text(entry.get("implementation_sha256"))
-    if expected is None or digest is None or expected != digest:
+    elif status == "drift":
         section.update(
             {
                 "pinned": False,
-                "status": "digest_mismatch",
+                "reviewed": False,
                 "reason": (
-                    "the controller changed after review; the recorded hash does "
-                    "not equal the pinned one"
+                    "the controller sources in this checkout no longer hash to "
+                    "the recorded baseline; whatever produced this run cannot be "
+                    "confirmed to be the baselined code"
                 ),
             }
         )
-        return section
-    section.update({"pinned": True, "status": "reviewed", "reason": None})
+    elif status == "baseline_only":
+        section.update(
+            {
+                "pinned": True,
+                "reviewed": False,
+                "reason": (
+                    "the controller sources match the recorded baseline, but no "
+                    "human review is recorded for that baseline"
+                ),
+            }
+        )
+    elif status == "reviewed":
+        section.update({"pinned": True, "reviewed": True, "reason": None})
+    else:
+        section.update(
+            {
+                "pinned": None,
+                "reviewed": False,
+                "reason": "the controller source digest could not be computed",
+            }
+        )
     return section
 
 
@@ -767,6 +790,25 @@ def _display(value: Any) -> str:
     return value if isinstance(value, str) and value else "<unrecorded>"
 
 
+def _control_line(controller: Mapping[str, Any]) -> str:
+    """Return one short, honest sentence about the controller's standing.
+
+    The full reason lives in the envelope; a terminal reader gets the sentence
+    that changes what they should do next.
+    """
+
+    status = controller.get("status")
+    if status == "drift":
+        return "controller sources changed since the recorded baseline"
+    if status == "baseline_only":
+        return "matches the recorded baseline; no human review"
+    if status == "not_pinned":
+        return "no recorded baseline"
+    if status == "no_controller_recorded":
+        return "no controller recorded"
+    return f"not reviewed ({_display(status)})"
+
+
 def _json_text(value: Any) -> str:
     return json.dumps(value, sort_keys=True)
 
@@ -867,10 +909,10 @@ def render_run_summary(document: Mapping[str, Any]) -> str:
     # An unreviewed controller is exactly the kind of exception this view exists
     # to surface: the run records an algorithm nobody pinned.
     controller = document.get("controller") or {}
-    if controller.get("pinned") is not True:
+    if controller.get("reviewed") is not True:
         lines.append(
             f"controller: {_display(controller.get('id'))} "
-            f"({_display(controller.get('status'))}; not reviewed evidence)"
+            f"({_control_line(controller)})"
         )
 
     # The four-line shape above is the human summary; the metric readings are

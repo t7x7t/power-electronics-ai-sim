@@ -197,7 +197,7 @@ pe-sim change-set .\runs\demo-boost --previous .\runs\demo-buck --json
 | B2 | `src/pe_sim/sampling.py` | `run-summary.sampling` / `analysis_match` | 同上 |
 | C1 | `src/pe_sim/summary_metrics.py` | `pe-sim run-metrics <run> [--json]` / `pe-sim.summary-metrics.v1`（`evidence_gate: "none"`） | `tests/test_summary_metrics.py` |
 | C2 | `derive.py` 接出 CLI + 安全门 | `pe-sim derive-report <run> <dest>` / `pe-sim.derived-report.v1` | `tests/test_derive_report_cli.py` |
-| D1（读侧） | `run-summary.controller` | `{"pinned": false, "status": "not_in_reviewed_identities"}` | 同上 |
+| D1（读侧） | `run-summary.controller` | `{"pinned": true, "reviewed": false, "status": "baseline_only"}` + `code` 源码摘要 | 同上 |
 | D2 | **决定不实现**：阶跃判据不进 `qualification`，按 run 由验收目标的 `targets[]` 判定 | — | — |
 
 关于 D2 的理由：把 `overshoot`/`settling` 写进 qualification 会产生**第二套阈值口径**，与
@@ -207,11 +207,29 @@ pe-sim change-set .\runs\demo-boost --previous .\runs\demo-buck --json
 
 ## 11. 仍未交付（需要 owner）
 
-1. **控制器评审 pin（D1 的执行侧）**：`run-summary` 已经诚实地报告"未评审"，但要让
-   `formal_comparison` 拒绝未评审控制器，必须编辑冻结文件
-   `src/pe_sim/reviewed_identities.json` 增加 `controllers` 段，并在 runtime 的 formal 分支
-   里查它。这需要 owner 亲自出评审记录（`reviewer` / `reviewed_at` / 验收 id），
-   不能用代码代填。
+1. **控制器评审签收（D1 的剩余部分）**。已经交付的是**源码基线 + 漂移告警**：
+   `reviewed_identities.json` 增加 `controller_module` 段（模块级，因为所有内置控制器
+   共用同一组源文件；按 id 分别报会把“改了 type3”读成“pi 漂移”），`identity.controller_baseline()`
+   把它与**当前检出**比对，`run-summary.controller` 区分三件事：
+   - `declared_hash`：这个 run 记录的控制器**配置身份**（类 + 参数），**不含源码**；
+   - `code.digest / baseline_sha256`：当前检出的源码摘要与基线摘要；
+   - `reviewed`：是否有**人**签过这个基线。
+
+   状态词：`not_pinned`（无基线）、`drift`（源码已偏离基线）、`baseline_only`（与基线一致但
+   无人签收）、`reviewed`（一致且已签收）。实测：给 `controllers.py` 追加一行，
+   `run-summary` 立刻变成 `controller sources changed since the recorded baseline`；
+   恢复后回到基线。
+
+   **为什么它不能替代评审**：摘要只能回答“当前检出与写下的值是否一致”，
+   而 run 包里**没有**控制器源码摘要，所以它无法回溯旧 run 是用哪版代码跑的。
+   它是漂移闹钟，不是批准。
+
+   **还剩两件事**：
+   - 人签：把 `reviewed` 改为 `true`，填 `reviewer` / `reviewed_at` / `acceptance_ids`；
+   - 执行：让 `formal_comparison` 拒绝 `drift` / `baseline_only` 的控制器——这必须改冻结的
+     `runtime.py` 的 formal 分支与 `_derive_evidence_level`，属行为变更，需要 owner 明确批准，
+     并且要先处理既有 formal 场景测试的预期。在拿到签收记录之前，**不做**这一步：
+     强行拦截会让所有 formal 流程立即不可用，而那个后果比“未评审”本身更大。
 2. **manifest 三键（`analysis` / `intent` / 基线）**：被旁挂方案覆盖，**建议无限期延后**。
    `run-summary.analysis` 从验收目标读取，`intent` 恒为"未声明"。
 3. **授权体系（`docs/52`）**：未实现，且不建议做（管不住"结论"这一类幻觉）。

@@ -135,6 +135,17 @@ def implementation_sources(backend_id: str) -> dict[str, str]:
             "pe_sim.identity.register_solve_path() or add a 'solve_path' array to the "
             "backend entry in reviewed_identities.json"
         )
+    return _module_digests(modules)
+
+
+def _module_digests(modules: Iterable[str]) -> dict[str, str]:
+    """Return ``{file name: sha256}`` for package-relative modules.
+
+    The newline normalization is deliberate: a Git checkout may use CRLF on
+    Windows, and the identity is a *source* identity, not a checkout-format
+    identity.
+    """
+
     result: dict[str, str] = {}
     for relative in modules:
         path = _PACKAGE_ROOT / relative
@@ -142,11 +153,91 @@ def implementation_sources(backend_id: str) -> dict[str, str]:
             raise FileNotFoundError(f"declared solve-path module is missing: {path}")
         name = PurePosixPath(relative).name
         if name in result:
-            raise ValueError(f"duplicate solve-path module name in backend {backend_id!r}: {name}")
-        # A Git checkout may use CRLF on Windows.  The identity is a source
-        # identity, not a checkout-format identity.
+            raise ValueError(f"duplicate solve-path module name: {name}")
         content = path.read_bytes().replace(b"\r\n", b"\n")
         result[name] = hashlib.sha256(content).hexdigest()
+    return result
+
+
+#: The files whose content determines what every builtin controller computes.
+#: One baseline covers them all: the digest is module-level, so editing any
+#: controller changes every id.  Reporting the drift per controller id would
+#: claim a precision this boundary does not have.
+CONTROLLER_SOLVE_PATH: tuple[str, ...] = (
+    "controllers.py",
+    "builtin_controllers.py",
+    "controller_registry.py",
+)
+
+
+def controller_sources() -> dict[str, str]:
+    """Return the normalized SHA-256 of every controller source module."""
+
+    return _module_digests(CONTROLLER_SOLVE_PATH)
+
+
+def controller_digest() -> str:
+    """Return the aggregate digest of the controller source modules."""
+
+    payload = json.dumps(controller_sources(), sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def controller_baseline(digest: str | None = None) -> dict[str, Any]:
+    """Compare the controller sources with the recorded baseline.
+
+    This answers "does the controller code in *this checkout* still hash to the
+    value that was written down?"  It is a drift alarm, not a retroactive proof:
+    a run package records no controller source digest, so no comparison can say
+    which code produced an old run.  It is also not an approval — a matching
+    digest with ``reviewed: false`` means only "nothing changed since the
+    baseline was captured", and ``status`` says so with ``baseline_only``.
+
+    Statuses:
+
+    - ``not_pinned``: the pin has no controller section, so there is nothing to
+      compare against;
+    - ``drift``: the sources changed since the baseline was captured;
+    - ``baseline_only``: the sources match a recorded baseline that no human has
+      signed off;
+    - ``reviewed``: the sources match a baselined *and* human-reviewed record.
+    """
+
+    try:
+        actual = digest if digest is not None else controller_digest()
+    except (FileNotFoundError, ValueError):  # pragma: no cover - defensive
+        return {
+            "implementation_sha256": None,
+            "baseline_sha256": None,
+            "status": "unavailable",
+            "reviewed": None,
+            "recorded_at": None,
+            "recorded_by": None,
+            "reviewer": None,
+            "acceptance_ids": None,
+            "solve_path": list(CONTROLLER_SOLVE_PATH),
+        }
+    entry = load_reviewed_identities().get("controller_module")
+    record = entry if isinstance(entry, Mapping) else {}
+    expected = record.get("implementation_sha256")
+    result: dict[str, Any] = {
+        "implementation_sha256": actual,
+        "baseline_sha256": expected if isinstance(expected, str) else None,
+        "recorded_at": record.get("recorded_at"),
+        "recorded_by": record.get("recorded_by"),
+        "reviewer": record.get("reviewer"),
+        "acceptance_ids": record.get("acceptance_ids"),
+        "solve_path": list(record.get("solve_path") or CONTROLLER_SOLVE_PATH),
+        "reviewed": record.get("reviewed") is True,
+    }
+    if not isinstance(expected, str) or len(expected) != 64:
+        result["status"] = "not_pinned"
+    elif expected.lower() != actual.lower():
+        result["status"] = "drift"
+    elif result["reviewed"]:
+        result["status"] = "reviewed"
+    else:
+        result["status"] = "baseline_only"
     return result
 
 

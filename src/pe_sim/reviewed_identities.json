@@ -1,5 +1,20 @@
 {
   "schema": "pe-sim.reviewed-identities.v1",
+  "controller_module": {
+    "solve_path": [
+      "controllers.py",
+      "builtin_controllers.py",
+      "controller_registry.py"
+    ],
+    "implementation_sha256": "c61d40dc2ef909fbc52312dc8c833a3b35c23224692b7344b7727fc2175b8006",
+    "recorded_at": "2026-11-30",
+    "recorded_by": "automated baseline, not a review",
+    "reviewed": false,
+    "reviewer": null,
+    "reviewed_at": null,
+    "acceptance_ids": [],
+    "note": "One baseline covers every builtin controller: the digest is module-level, so editing any controller changes all ids and a per-id report would claim a precision this boundary does not have. reviewed=false means nobody has signed off: a matching digest says only that nothing changed since the baseline was captured. It is a drift alarm, not an approval, and it cannot prove which code produced an old run because run packages record no controller source digest. Enforcing this in formal_comparison would change runtime behaviour and is a separate decision."
+  },
   "backends": {
     "ngspice-buck": {
       "implementation_sha256": "1af1fcdbd1b311410639e5328b03275b22f5bf3a586a7880519f875c3e347a2e",

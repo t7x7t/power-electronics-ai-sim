@@ -610,7 +610,7 @@ def test_the_human_summary_names_an_unanswerable_analysis_kind(tmp_path, capsys)
 
 
 # ---------------------------------------------------------------------------
-# The controller identity: recorded by every run, pinned by nobody
+# The controller: configuration identity and source baseline are two facts
 # ---------------------------------------------------------------------------
 
 
@@ -622,7 +622,21 @@ def _controller(hash_value="a" * 64, controller_id="pi"):
     }
 
 
-def test_a_recorded_controller_is_reported_as_unpinned(tmp_path):
+def _baseline(status, *, reviewed=False):
+    return {
+        "implementation_sha256": "c" * 64,
+        "baseline_sha256": "c" * 64 if status != "not_pinned" else None,
+        "status": status,
+        "reviewed": reviewed,
+        "recorded_at": "2026-11-30",
+        "recorded_by": "automated baseline, not a review",
+        "reviewer": "project maintainer" if reviewed else None,
+        "acceptance_ids": [] if reviewed else None,
+        "solve_path": ["controllers.py", "builtin_controllers.py", "controller_registry.py"],
+    }
+
+
+def test_a_recorded_controller_reports_identity_and_baseline_separately(tmp_path):
     root = tmp_path / "runs"
     root.mkdir()
     run = _write_package(
@@ -632,14 +646,80 @@ def test_a_recorded_controller_is_reported_as_unpinned(tmp_path):
     summary = build_run_summary(run)
     controller = summary["controller"]
 
+    # What the run recorded: which controller with which parameters.
     assert controller["id"] == "pi"
     assert controller["declared_hash"] == "a" * 64
-    assert controller["pinned"] is False
-    assert controller["status"] == "not_in_reviewed_identities"
-    assert controller["reviewer"] is None
+    # What the checkout says about the source: the real baseline digest.
+    assert len(controller["code"]["digest"]) == 64
+    assert controller["code"]["baseline_sha256"] == controller["code"]["digest"]
+    assert controller["status"] == "baseline_only"
+    assert controller["pinned"] is True
+    assert controller["reviewed"] is False
     assert controller["reason"]
     # The view never upgrades itself because it reports a controller.
     assert summary["is_evidence"] is False
+
+
+def test_drifted_controller_sources_are_reported_as_drift(tmp_path, monkeypatch):
+    import pe_sim.run_summary as run_summary_module
+
+    root = tmp_path / "runs"
+    root.mkdir()
+    run = _write_package(
+        root, run_id="run-a", manifest_extra={"controller": _controller()}
+    )
+    monkeypatch.setattr(
+        run_summary_module, "controller_baseline", lambda: _baseline("drift")
+    )
+
+    controller = build_run_summary(run)["controller"]
+
+    assert controller["status"] == "drift"
+    assert controller["pinned"] is False
+    assert controller["reviewed"] is False
+    assert "no longer hash to the recorded baseline" in controller["reason"]
+
+
+def test_no_recorded_baseline_is_not_a_pass(tmp_path, monkeypatch):
+    import pe_sim.run_summary as run_summary_module
+
+    root = tmp_path / "runs"
+    root.mkdir()
+    run = _write_package(
+        root, run_id="run-a", manifest_extra={"controller": _controller()}
+    )
+    monkeypatch.setattr(
+        run_summary_module, "controller_baseline", lambda: _baseline("not_pinned")
+    )
+
+    controller = build_run_summary(run)["controller"]
+
+    assert controller["status"] == "not_pinned"
+    assert controller["pinned"] is False
+    assert controller["reviewed"] is False
+
+
+def test_a_human_signed_baseline_is_reported_as_reviewed(tmp_path, monkeypatch):
+    import pe_sim.run_summary as run_summary_module
+
+    root = tmp_path / "runs"
+    root.mkdir()
+    run = _write_package(
+        root, run_id="run-a", manifest_extra={"controller": _controller()}
+    )
+    monkeypatch.setattr(
+        run_summary_module,
+        "controller_baseline",
+        lambda: _baseline("reviewed", reviewed=True),
+    )
+
+    controller = build_run_summary(run)["controller"]
+
+    assert controller["status"] == "reviewed"
+    assert controller["pinned"] is True
+    assert controller["reviewed"] is True
+    assert controller["reason"] is None
+    assert controller["code"]["reviewer"] == "project maintainer"
 
 
 def test_a_package_without_a_controller_says_so(tmp_path):
@@ -650,65 +730,8 @@ def test_a_package_without_a_controller_says_so(tmp_path):
     controller = build_run_summary(run)["controller"]
 
     assert controller["pinned"] is None
+    assert controller["reviewed"] is False
     assert controller["status"] == "no_controller_recorded"
-    assert controller["reason"]
-
-
-def test_a_matching_pin_marks_the_controller_reviewed(tmp_path, monkeypatch):
-    import pe_sim.run_summary as run_summary_module
-
-    root = tmp_path / "runs"
-    root.mkdir()
-    run = _write_package(
-        root, run_id="run-a", manifest_extra={"controller": _controller()}
-    )
-    monkeypatch.setattr(
-        run_summary_module,
-        "load_reviewed_identities",
-        lambda: {
-            "schema": "pe-sim.reviewed-identities.v1",
-            "backends": {},
-            "controllers": {
-                "pi": {
-                    "implementation_sha256": "a" * 64,
-                    "reviewer": "project maintainer",
-                    "reviewed_at": "2026-11-30",
-                }
-            },
-        },
-    )
-
-    controller = build_run_summary(run)["controller"]
-
-    assert controller["pinned"] is True
-    assert controller["status"] == "reviewed"
-    assert controller["reviewer"] == "project maintainer"
-    assert controller["reviewed_at"] == "2026-11-30"
-    assert controller["reason"] is None
-
-
-def test_a_changed_controller_after_review_is_a_digest_mismatch(tmp_path, monkeypatch):
-    import pe_sim.run_summary as run_summary_module
-
-    root = tmp_path / "runs"
-    root.mkdir()
-    run = _write_package(
-        root, run_id="run-a", manifest_extra={"controller": _controller()}
-    )
-    monkeypatch.setattr(
-        run_summary_module,
-        "load_reviewed_identities",
-        lambda: {
-            "schema": "pe-sim.reviewed-identities.v1",
-            "backends": {},
-            "controllers": {"pi": {"implementation_sha256": "b" * 64}},
-        },
-    )
-
-    controller = build_run_summary(run)["controller"]
-
-    assert controller["pinned"] is False
-    assert controller["status"] == "digest_mismatch"
     assert controller["reason"]
 
 
@@ -722,4 +745,4 @@ def test_the_human_summary_flags_an_unreviewed_controller(tmp_path, capsys):
     assert main(["run-summary", str(run)]) == 0
     text = capsys.readouterr().out
 
-    assert "controller: pi (not_in_reviewed_identities; not reviewed evidence)" in text
+    assert "controller: pi (matches the recorded baseline; no human review)" in text

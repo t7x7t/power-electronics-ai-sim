@@ -60,7 +60,7 @@
 | `pe-sim.run-catalog.v1` | `pe_sim.catalog` | 运行目录的清单。 |
 | `pe-sim.run-review.v1` | `pe_sim.review` | 评审记录。 |
 | `pe-sim.change-set.v1` | `pe_sim.change_set` | 两个运行目录记录配置的只读差异：参数行（含 `delta`/`ratio`）、组件/网络/调度变化、未归类顶层键与 `unsupported` 原因。 |
-| `pe-sim.run-summary.v1` | `pe_sim.run_summary` | `run-summary` 的只读聚合视图：证据等级、完整性、gate、合格/适用性/安全、claim、血统、一致性比较与 `sources`。不重算等级、不猜分析类型、不写包（`is_evidence=false`）。 |
+| `pe-sim.run-summary.v1` | `pe_sim.run_summary` | `run-summary` 的只读聚合视图：证据等级、完整性、gate、合格/适用性/安全、claim、控制器源码基线、血统、一致性比较与 `sources`。不重算等级、不猜分析类型、不写包（`is_evidence=false`）。 |
 | `pe-sim.acceptance-check.v1` | `pe_sim.spec_check` | 一份验收目标对一个运行包的只读判定：`requirements[]`、`targets[]`、三态 `verdict`、计数与 `unknown_metrics`。`unknown` 绝不升级为 `pass`，且 `is_evidence=false`。 |
 
 ### 3.4 来源与身份
