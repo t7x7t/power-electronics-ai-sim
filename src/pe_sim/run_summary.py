@@ -77,7 +77,7 @@ from typing import Any, Mapping
 
 from .catalog import CatalogError, scan_runs
 from .checks import normalize_check_level
-from .identity import controller_baseline
+from .identity import CONTROLLER_STATUS_MEANINGS, controller_baseline
 from .inspection import RunInspection, RunInspectionError, inspect_run
 from .spec_check import (
     AcceptanceSpecError,
@@ -608,8 +608,14 @@ def _controller_section(manifest: Mapping[str, Any]) -> dict[str, Any]:
         "solve_path": baseline.get("solve_path"),
         "recorded_at": baseline.get("recorded_at"),
         "recorded_by": baseline.get("recorded_by"),
+        "reviewed_digest": baseline.get("reviewed_digest"),
+        "reviewed_at": baseline.get("reviewed_at"),
         "reviewer": baseline.get("reviewer"),
+        "review_scope": baseline.get("review_scope"),
         "acceptance_ids": baseline.get("acceptance_ids"),
+        "review_basis": baseline.get("review_basis"),
+        "covered_ids": baseline.get("covered_ids"),
+        "wiring_only_ids": baseline.get("wiring_only_ids"),
     }
     controller = manifest.get("controller")
     if not isinstance(controller, Mapping):
@@ -649,6 +655,32 @@ def _controller_section(manifest: Mapping[str, Any]) -> dict[str, Any]:
                     "the controller sources in this checkout no longer hash to "
                     "the recorded baseline; whatever produced this run cannot be "
                     "confirmed to be the baselined code"
+                ),
+            }
+        )
+    elif status == "review_scope_invalid":
+        section.update(
+            {
+                "pinned": True,
+                "reviewed": False,
+                "reason": (
+                    "the sign-off names a controller set the digest cannot cover; "
+                    "pi and pid compute in runtime.FakePIController, which is "
+                    "outside the controller solve path"
+                ),
+            }
+        )
+    elif status == "review_stale":
+        signed = baseline.get("reviewed_digest")
+        section.update(
+            {
+                "pinned": True,
+                "reviewed": False,
+                "reason": (
+                    "a human signed the controller sources, but the signed digest "
+                    f"({signed}) is not the digest in this checkout "
+                    f"({baseline.get('implementation_sha256')}); the approval "
+                    "covers different code"
                 ),
             }
         )
@@ -798,12 +830,9 @@ def _control_line(controller: Mapping[str, Any]) -> str:
     """
 
     status = controller.get("status")
-    if status == "drift":
-        return "controller sources changed since the recorded baseline"
-    if status == "baseline_only":
-        return "matches the recorded baseline; no human review"
-    if status == "not_pinned":
-        return "no recorded baseline"
+    meaning = CONTROLLER_STATUS_MEANINGS.get(status) if isinstance(status, str) else None
+    if meaning is not None:
+        return meaning
     if status == "no_controller_recorded":
         return "no controller recorded"
     return f"not reviewed ({_display(status)})"

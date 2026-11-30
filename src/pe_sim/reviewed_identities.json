@@ -9,11 +9,16 @@
     "implementation_sha256": "c61d40dc2ef909fbc52312dc8c833a3b35c23224692b7344b7727fc2175b8006",
     "recorded_at": "2026-11-30",
     "recorded_by": "automated baseline, not a review",
-    "reviewed": false,
-    "reviewer": null,
-    "reviewed_at": null,
-    "acceptance_ids": [],
-    "note": "One baseline covers every builtin controller: the digest is module-level, so editing any controller changes all ids and a per-id report would claim a precision this boundary does not have. reviewed=false means nobody has signed off: a matching digest says only that nothing changed since the baseline was captured. It is a drift alarm, not an approval, and it cannot prove which code produced an old run because run packages record no controller source digest. Enforcing this in formal_comparison would change runtime behaviour and is a separate decision."
+    "review": {
+      "reviewed": false,
+      "digest": null,
+      "reviewer": null,
+      "reviewed_at": null,
+      "scope": [],
+      "acceptance_ids": [],
+      "basis": null
+    },
+    "note": "One baseline covers every builtin controller: the digest is module-level, so editing any controller changes all ids and a per-id report would claim a precision this boundary does not have. review.reviewed=false means nobody has signed off: a matching digest says only that nothing changed since the baseline was captured. It is a drift alarm, not an approval, and it cannot prove which code produced an old run because run packages record no controller source digest. review.digest is kept separate from implementation_sha256 on purpose: a human signs one digest, the machine baselines another, and re-baselining must therefore drop the approval (status review_stale) instead of carrying it forward. Enforcing this in formal_comparison would change runtime behaviour and is a separate decision."
   },
   "backends": {
     "ngspice-buck": {

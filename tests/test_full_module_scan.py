@@ -338,6 +338,7 @@ SCHEMAS = frozenset(
         "pe-sim.circuit-devices.v1",
         "pe-sim.claim.v1",
         "pe-sim.compatibility.v1",
+        "pe-sim.controller-baseline.v1",
         "pe-sim.derived-report.v1",
         "pe-sim.impedance-analysis.v1",
         "pe-sim.model-capability.v1",

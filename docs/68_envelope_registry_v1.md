@@ -68,6 +68,7 @@
 | 标签 | 产生模块 | 内容 |
 | --- | --- | --- |
 | `pe-sim.reviewed-identities.v1` | `pe_sim.identity` | 已评审实现的身份表（`reviewed_identities.json` 的形状）。 |
+| `pe-sim.controller-baseline.v1` | `pe_sim.identity` | `controller-baseline` 的只读读数：内置控制器源码摘要、基线摘要、签收记录（签的是哪一个摘要、谁、何时、依据）与尚缺字段。`is_evidence=false`；它读的是检出里的 pin，不能证明某次旧 run 由这版代码产生。 |
 | `pe-sim.adapter-verification.v1` | `pe_sim.identity` | 适配器身份核验结果。 |
 | `pe-sim.attestation.v1` | `pe_sim.attestation` | 一次运行的证明记录。 |
 | `pe-sim.attestation-write.v1` | `pe_sim.attestation` | 写出证明时的输入信封。 |

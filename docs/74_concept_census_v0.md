@@ -21,7 +21,7 @@
 | 8 | 分析类型判定 | `spec_check.py` 的 `analysis_match.verdict` | `pass / fail / unknown` | `summary` 例外清单（`demo.js:557-560`） | 是 |
 | 9 | 验收判定 | `spec_check.py` 的 `verdict` | `pass / fail / unknown` | `summary` 第二句（`demo.js:593-595`） | 是 |
 | 10 | 指标不可测原因 | `summary_metrics.py` 的 `*_REASON` 常量 | `reference_not_recorded / sampling_adequacy_unknown / …` | `summary` 例外清单（`demo.js:562-566`） | 是 |
-| 11 | 控制器状态 | `identity.py` 的 `controller_baseline().status` | `not_pinned / drift / baseline_only / reviewed` | `summary` 例外清单（`demo.js:568-573`） | 是 |
+| 11 | 控制器状态 | `identity.py` 的 `controller_baseline().status` | `not_pinned / drift / review_scope_invalid / review_stale / baseline_only / reviewed`（`review_scope_invalid` 与 `review_stale` 于 2026-12-01 加入，见 `docs/75`） | `summary` 例外清单（`demo.js:568-573`）与 `pe-sim controller-baseline` | 是 |
 | 12 | 兼容性状态 | `compatibility.py:27` | `current / read_only / incompatible` | 仅机器：`inspect-run` 的 `summary.compatibility`、`parameter-view` 的 `package.compatibility` | 仅机器 |
 | 13 | 证明锚点等级 | `attestation.py:49` | `none / L1_pending / L1_anchored` | 仅机器：`verify-attestation` 的 JSON 输出 | 仅机器 |
 | 14 | 装置信任级别 | `plant_registry.py:52` | `reference / third-party / fixture` | 仅机器：`list-plants` 与 `manifest.plant.trust_level` | 仅机器 |
@@ -231,6 +231,7 @@
 | 索引 | `docs/archive/README.md` | 9 行新增，逐份写"为什么归档 / 现行替代" |
 | 加读者边界 | `docs/47`（兼容性）、`docs/39`（可信度）、`docs/54`（参数评审）、`docs/40`（证明锚点）、`docs/42`（装置信任） | 各加一段 `**Reader scope.**`：这些词表是机器判据，人看到的是 `claim` 一句话 |
 | 修正悬挂引用 | 8 份文档中 10 处指向旧路径的引用改为 `docs/archive/…`；`docs/32` 删掉一句"待录入已验证版本"的过时断言（版本已录入） | `docs/32` 的句子与同文件上方 41 的版本表直接矛盾 |
+| 扩词表（2026-12-01） | 控制器状态由 4 值扩为 6 值：新增 `review_scope_invalid`、`review_stale`（`docs/75`） | `tests/test_controller_signoff.py` 双向钉住：Python 词表 ↔ `demo.js` 的 `CONTROLLER_STATUS_TEXT`（`reviewed` 除外，面板从不展示它） |
 
 **没有做的事**：0 个 `合并到` 建议（普查未发现两处定义同一权威概念），因此本轮**没有合并任何文档**；
 信封层面 0 个无消费者，因此**没有下线任何信封**。

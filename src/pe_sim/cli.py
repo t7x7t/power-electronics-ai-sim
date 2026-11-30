@@ -87,6 +87,7 @@ from .provenance import ExecutableBackendAdapter
 from .reproducibility import ToleranceSpec, audit_repeated_runs, compare_runs, cross_machine_evidence
 from .baseline import build_baseline_report
 from .catalog import scan_runs
+from .identity import controller_baseline_document, render_controller_baseline
 from .run_summary import build_run_summary, render_run_summary
 from .spec_check import (
     AcceptanceSpecError,
@@ -1034,6 +1035,15 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="emit the single-line pe-sim.summary-metrics.v1 envelope instead of a summary",
     )
+    controller_baseline_parser = sub.add_parser(
+        "controller-baseline",
+        help="report whether the builtin controller sources match a signed baseline",
+    )
+    controller_baseline_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="emit the single-line pe-sim.controller-baseline.v1 envelope",
+    )
     derive_report = sub.add_parser(
         "derive-report",
         help="write one derived ripple/spectrum/THD report for a published run package",
@@ -1481,6 +1491,13 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(metrics, sort_keys=True))
             else:
                 print(render_summary_metrics(metrics))
+            return 0
+        elif args.command == "controller-baseline":
+            document = controller_baseline_document()
+            if args.json:
+                print(json.dumps(document, sort_keys=True))
+            else:
+                print(render_controller_baseline(document))
             return 0
         elif args.command == "derive-report":
             return _run_derive_report(args)

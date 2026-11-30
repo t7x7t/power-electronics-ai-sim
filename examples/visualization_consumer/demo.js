@@ -540,6 +540,8 @@ function reviewPanel(result) {
    本面板既不把它们平铺成 KV，也不转储 package_sha256 / sources / samples。 */
 const CONTROLLER_STATUS_TEXT = {
   drift: "控制器源码已偏离记录基线",
+  review_stale: "有人签过控制器源码，但签的不是当前检出的摘要",
+  review_scope_invalid: "签名覆盖的控制器超出该摘要能证明的范围",
   baseline_only: "与记录基线一致，但没有人工复核记录",
   not_pinned: "没有可比的控制器源码基线",
   no_controller_recorded: "manifest 未记录 controller"

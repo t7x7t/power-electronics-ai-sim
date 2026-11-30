@@ -225,11 +225,17 @@ pe-sim change-set .\runs\demo-boost --previous .\runs\demo-buck --json
    它是漂移闹钟，不是批准。
 
    **还剩两件事**：
-   - 人签：把 `reviewed` 改为 `true`，填 `reviewer` / `reviewed_at` / `acceptance_ids`；
+   - 人签：流程与记录形状见 `docs/75_controller_signoff_v1.md`。2026-12-01 已把签名
+     绑定到摘要：`review.digest`（人签的）与 `implementation_sha256`（机器记的）分开
+     存放，重算基线会把状态打到 `review_stale`，批准不会被继承；`pi` / `pid` 的算术在
+     `runtime.FakePIController` 里，不在摘要范围内，因此 `scope` 不得包含它们
+     （`review_scope_invalid`）。`pe-sim controller-baseline` 可直接读出还缺哪几项。
+     **`reviewed` 仍是 `false`**：这一步只能由人完成。
    - 执行：让 `formal_comparison` 拒绝 `drift` / `baseline_only` 的控制器——这必须改冻结的
      `runtime.py` 的 formal 分支与 `_derive_evidence_level`，属行为变更，需要 owner 明确批准，
      并且要先处理既有 formal 场景测试的预期。在拿到签收记录之前，**不做**这一步：
-     强行拦截会让所有 formal 流程立即不可用，而那个后果比“未评审”本身更大。
+     强行拦截会让所有 formal 流程立即不可用，而那个后果比"未评审"本身更大。
+     完整评估（含第三方控制器与发布链的影响）见 `docs/75` §10。
 2. **manifest 三键（`analysis` / `intent` / 基线）**：被旁挂方案覆盖，**建议无限期延后**。
    `run-summary.analysis` 从验收目标读取，`intent` 恒为"未声明"。
 3. **授权体系（`docs/52`）**：未实现，且不建议做（管不住"结论"这一类幻觉）。

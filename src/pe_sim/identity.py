@@ -169,6 +169,40 @@ CONTROLLER_SOLVE_PATH: tuple[str, ...] = (
     "controller_registry.py",
 )
 
+#: Statuses :func:`controller_baseline` can report.  ``review_stale`` and
+#: ``review_scope_invalid`` exist because a signature must not be inherited and
+#: must not claim more than the digest covers.
+CONTROLLER_BASELINE_STATUSES: tuple[str, ...] = (
+    "not_pinned",
+    "drift",
+    "review_scope_invalid",
+    "review_stale",
+    "baseline_only",
+    "reviewed",
+)
+
+#: Builtin controllers whose **arithmetic** is inside :data:`CONTROLLER_SOLVE_PATH`.
+#: ``pi`` and ``pid`` resolve to ``runtime.FakePIController``, which lives in the
+#: frozen run loop: a change there alters what they compute and would not move
+#: this digest.  Listing them as signed would therefore be a false approval, so
+#: the two sets are separate and a test keeps them equal to the registry.
+CONTROLLER_COVERED_IDS: tuple[str, ...] = ("type2", "type3", "biquad")
+CONTROLLER_WIRING_ONLY_IDS: tuple[str, ...] = ("pi", "pid")
+
+#: Keys the nested ``review`` object may carry.  ``digest`` is the value a human
+#: signed; it is kept separate from ``implementation_sha256`` (the value the
+#: machine baselined) on purpose, so re-baselining cannot carry an approval
+#: forward.  ``note`` is not here: it describes the *baseline*, not the review.
+CONTROLLER_REVIEW_KEYS: tuple[str, ...] = (
+    "reviewed",
+    "digest",
+    "reviewer",
+    "reviewed_at",
+    "scope",
+    "acceptance_ids",
+    "basis",
+)
+
 
 def controller_sources() -> dict[str, str]:
     """Return the normalized SHA-256 of every controller source module."""
@@ -183,6 +217,57 @@ def controller_digest() -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def _controller_review(record: Mapping[str, Any]) -> dict[str, Any]:
+    """Read the human sign-off in either the nested or the flat shape.
+
+    The nested ``review`` object is the shape that binds an approval to one
+    digest.  The flat keys (``reviewed`` / ``reviewer`` / ``reviewed_at`` /
+    ``acceptance_ids``) were shipped first, always with ``reviewed: false``;
+    they are still read so a pin written before the nested shape keeps its
+    exact meaning.  A flat record can only ever have been signed at the
+    baseline digest, because that is the only digest it carried.
+    """
+
+    nested = record.get("review")
+    if isinstance(nested, Mapping):
+        fields: Mapping[str, Any] = nested
+        shape = "nested"
+        signed = fields.get("reviewed") is True
+        digest = fields.get("digest")
+        scope = fields.get("scope")
+        default_scope: list[str] = []
+    else:
+        fields = record
+        shape = "flat"
+        signed = record.get("reviewed") is True
+        digest = record.get("implementation_sha256")
+        scope = None
+        # A flat record predates the scope field.  The only thing it can have
+        # signed is the module digest, which covers exactly these ids.
+        default_scope = list(CONTROLLER_COVERED_IDS)
+    return {
+        "shape": shape,
+        "signed": signed,
+        "digest": digest if isinstance(digest, str) else None,
+        "reviewer": fields.get("reviewer"),
+        "reviewed_at": fields.get("reviewed_at"),
+        "scope": list(scope) if isinstance(scope, (list, tuple)) else default_scope,
+        "acceptance_ids": fields.get("acceptance_ids"),
+        "basis": fields.get("basis"),
+    }
+
+
+def _controller_scope_matches(scope: Iterable[str]) -> bool:
+    """A sign-off scope must name exactly the controllers the digest covers.
+
+    Equality, not a subset: a subset would let a reviewer sign two of three
+    compensators while the digest still moves for all three, and a superset
+    would claim ``pi``/``pid`` arithmetic that lives outside the digest.
+    """
+
+    return {entry for entry in scope if isinstance(entry, str)} == set(CONTROLLER_COVERED_IDS)
+
+
 def controller_baseline(digest: str | None = None) -> dict[str, Any]:
     """Compare the controller sources with the recorded baseline.
 
@@ -190,17 +275,24 @@ def controller_baseline(digest: str | None = None) -> dict[str, Any]:
     value that was written down?"  It is a drift alarm, not a retroactive proof:
     a run package records no controller source digest, so no comparison can say
     which code produced an old run.  It is also not an approval — a matching
-    digest with ``reviewed: false`` means only "nothing changed since the
-    baseline was captured", and ``status`` says so with ``baseline_only``.
+    digest with no signature means only "nothing changed since the baseline was
+    captured", and ``status`` says so with ``baseline_only``.
+
+    The sign-off is bound to a digest.  ``reviewed`` requires that the signed
+    digest be the baseline *and* the baseline be the code in this checkout, so
+    re-baselining drops the approval instead of silently extending it.  A
+    signature that no longer matches is ``review_stale``, never ``reviewed``.
 
     Statuses:
 
     - ``not_pinned``: the pin has no controller section, so there is nothing to
       compare against;
     - ``drift``: the sources changed since the baseline was captured;
+    - ``review_stale``: a human signed, but not the digest that is current here;
     - ``baseline_only``: the sources match a recorded baseline that no human has
       signed off;
-    - ``reviewed``: the sources match a baselined *and* human-reviewed record.
+    - ``reviewed``: the sources match a record that a human signed at this
+      exact digest.
     """
 
     try:
@@ -211,34 +303,188 @@ def controller_baseline(digest: str | None = None) -> dict[str, Any]:
             "baseline_sha256": None,
             "status": "unavailable",
             "reviewed": None,
+            "reviewed_digest": None,
+            "reviewed_at": None,
+            "reviewer": None,
+            "review_scope": [],
+            "acceptance_ids": None,
+            "review_basis": None,
+            "review_shape": None,
+            "review_signed": False,
+            "covered_ids": list(CONTROLLER_COVERED_IDS),
+            "wiring_only_ids": list(CONTROLLER_WIRING_ONLY_IDS),
             "recorded_at": None,
             "recorded_by": None,
-            "reviewer": None,
-            "acceptance_ids": None,
             "solve_path": list(CONTROLLER_SOLVE_PATH),
         }
     entry = load_reviewed_identities().get("controller_module")
     record = entry if isinstance(entry, Mapping) else {}
     expected = record.get("implementation_sha256")
-    result: dict[str, Any] = {
+    pinned = isinstance(expected, str) and len(expected) == 64
+    review = _controller_review(record)
+    if not pinned:
+        status = "not_pinned"
+    elif expected.lower() != actual.lower():
+        status = "drift"
+    elif not review["signed"]:
+        status = "baseline_only"
+    elif not _controller_scope_matches(review["scope"]):
+        # The signature names controllers the digest cannot vouch for.  The
+        # record must be corrected; it is never read as an approval.
+        status = "review_scope_invalid"
+    elif review["digest"] is not None and review["digest"].lower() == expected.lower():
+        status = "reviewed"
+    else:
+        # Signed, and the baseline is still current, but the signature names a
+        # different digest (or none): the approval does not cover this code.
+        # A re-baseline lands here, which is the whole point of the state.
+        status = "review_stale"
+    return {
         "implementation_sha256": actual,
-        "baseline_sha256": expected if isinstance(expected, str) else None,
+        "baseline_sha256": expected if pinned else None,
+        "status": status,
+        "reviewed": status == "reviewed",
+        "reviewed_digest": review["digest"],
+        "reviewed_at": review["reviewed_at"],
+        "reviewer": review["reviewer"],
+        "review_scope": review["scope"],
+        "acceptance_ids": review["acceptance_ids"],
+        "review_basis": review["basis"],
+        "review_shape": review["shape"],
+        "review_signed": review["signed"],
+        "covered_ids": list(CONTROLLER_COVERED_IDS),
+        "wiring_only_ids": list(CONTROLLER_WIRING_ONLY_IDS),
         "recorded_at": record.get("recorded_at"),
         "recorded_by": record.get("recorded_by"),
-        "reviewer": record.get("reviewer"),
-        "acceptance_ids": record.get("acceptance_ids"),
         "solve_path": list(record.get("solve_path") or CONTROLLER_SOLVE_PATH),
-        "reviewed": record.get("reviewed") is True,
     }
-    if not isinstance(expected, str) or len(expected) != 64:
-        result["status"] = "not_pinned"
-    elif expected.lower() != actual.lower():
-        result["status"] = "drift"
-    elif result["reviewed"]:
-        result["status"] = "reviewed"
+
+
+CONTROLLER_BASELINE_SCHEMA = "pe-sim.controller-baseline.v1"
+
+#: The fields a sign-off still has to supply.  Named as data so the CLI report
+#: and the review packet cannot drift apart: a reader who follows the packet
+#: fills exactly the fields this list names.
+CONTROLLER_SIGNOFF_FIELDS: tuple[str, ...] = (
+    "review.digest",
+    "review.reviewer",
+    "review.reviewed_at",
+    "review.scope",
+    "review.acceptance_ids",
+    "review.basis",
+)
+
+
+def controller_baseline_document(digest: str | None = None) -> dict[str, Any]:
+    """Return the sign-off state as a read-only ``pe-sim.controller-baseline.v1``.
+
+    ``is_evidence`` is false.  This reads a pin in the checkout; it does not
+    attest that any run was produced by the code the pin describes, because a
+    run package records no controller source digest.
+    """
+
+    baseline = controller_baseline(digest)
+    review = {
+        "shape": baseline.get("review_shape"),
+        "signed": bool(baseline.get("review_signed")),
+        "digest": baseline.get("reviewed_digest"),
+        "reviewer": baseline.get("reviewer"),
+        "reviewed_at": baseline.get("reviewed_at"),
+        "scope": baseline.get("review_scope") or [],
+        "acceptance_ids": baseline.get("acceptance_ids"),
+        "basis": baseline.get("review_basis"),
+    }
+    missing = [
+        name
+        for name in CONTROLLER_SIGNOFF_FIELDS
+        if not _signoff_field_present(name, review)
+    ]
+    return {
+        "schema": CONTROLLER_BASELINE_SCHEMA,
+        "schema_version": 1,
+        "is_evidence": False,
+        "status": baseline.get("status"),
+        "digest": baseline.get("implementation_sha256"),
+        "baseline_sha256": baseline.get("baseline_sha256"),
+        "solve_path": baseline.get("solve_path"),
+        "recorded_at": baseline.get("recorded_at"),
+        "recorded_by": baseline.get("recorded_by"),
+        "review": review,
+        "coverage": {
+            "arithmetic_covered": list(baseline.get("covered_ids") or []),
+            "registration_only": list(baseline.get("wiring_only_ids") or []),
+        },
+        "missing_for_signoff": missing,
+    }
+
+
+def _signoff_field_present(name: str, review: Mapping[str, Any]) -> bool:
+    value = review.get(name.split(".", 1)[1])
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, tuple)):
+        return bool(value)
+    return value is not None
+
+
+#: One sentence per status.  Both the ``controller-baseline`` report and the
+#: ``run-summary`` controller line read this table, so the two surfaces cannot
+#: describe the same state differently.
+CONTROLLER_STATUS_MEANINGS: Mapping[str, str] = MappingProxyType(
+    {
+        "not_pinned": "no recorded baseline",
+        "drift": "controller sources changed since the recorded baseline",
+        "review_scope_invalid": (
+            "the sign-off names controllers the digest cannot cover"
+        ),
+        "review_stale": (
+            "a human signed the controller sources, but not the digest in this checkout"
+        ),
+        "baseline_only": "matches the recorded baseline; no human review",
+        "reviewed": "signed by a human at the digest in this checkout",
+        "unavailable": "the controller source digest could not be computed",
+    }
+)
+
+
+def render_controller_baseline(document: Mapping[str, Any]) -> str:
+    """Render ``pe-sim.controller-baseline.v1`` as lines a reviewer can act on.
+
+    Only non-passing facts are printed after the first block: the digest, who
+    signed which digest, and what a sign-off still has to supply.
+    """
+
+    status = document.get("status")
+    review = document.get("review") or {}
+    lines = [
+        f"status: {status} — {CONTROLLER_STATUS_MEANINGS.get(status, 'unknown status')}",
+        f"digest: {document.get('digest')}",
+        f"baseline: {document.get('baseline_sha256')}",
+        f"files: {', '.join(document.get('solve_path') or [])}",
+        "coverage: "
+        f"{', '.join((document.get('coverage') or {}).get('arithmetic_covered') or []) or 'none'} "
+        "(arithmetic), "
+        f"{', '.join((document.get('coverage') or {}).get('registration_only') or []) or 'none'} "
+        "(registration only; their code is outside this digest)",
+    ]
+    if review.get("signed"):
+        lines.append(
+            "review: signed by "
+            f"{review.get('reviewer')} on {review.get('reviewed_at')} "
+            f"at {review.get('digest')}"
+        )
+        if review.get("scope"):
+            lines.append(f"scope: {', '.join(review['scope'])}")
+        if review.get("acceptance_ids"):
+            lines.append(f"acceptance: {', '.join(review['acceptance_ids'])}")
+        if review.get("basis"):
+            lines.append(f"basis: {review['basis']}")
     else:
-        result["status"] = "baseline_only"
-    return result
+        lines.append("review: none recorded")
+    missing = document.get("missing_for_signoff") or []
+    if missing:
+        lines.append(f"missing: {', '.join(missing)}")
+    return "\n".join(lines)
 
 
 def _declared_solve_path_files(modules: Iterable[str]) -> tuple[str, ...]:
