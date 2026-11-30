@@ -436,6 +436,53 @@ def power_factor(voltage: Iterable[float], current: Iterable[float]) -> float:
 # ---------------------------------------------------------------------------
 
 
+#: Marker files that identify a run package root.  ``manifest.json`` is a
+#: published record; ``.run-state.json`` exists while a run is still in
+#: progress, so a half-finished directory is refused as well.
+_RUN_PACKAGE_MARKERS: tuple[str, ...] = ("manifest.json", ".run-state.json")
+
+
+def _is_run_package_root(directory: Path) -> bool:
+    return any((directory / marker).is_file() for marker in _RUN_PACKAGE_MARKERS)
+
+
+def looks_like_a_run_package(path: str | Path) -> bool:
+    """Return ``True`` when writing into ``path`` would touch a run package.
+
+    Three situations are refused, and each one has a different victim:
+
+    * ``path`` **is** a run package root - it contains ``manifest.json`` or
+      ``.run-state.json``;
+    * ``path`` **lies inside** a run package.  ``_assert_outside_run`` already
+      guards the *source* package; this is the check that guards a *different*
+      package, which the source/target comparison cannot see;
+    * ``path`` **directly contains** a run package (the ``runs/`` root itself).
+      A file dropped there is not inside any package, but it lands in the tree
+      the catalog scans, so a report would be mixed into the collection of
+      packages a reader treats as records.
+
+    The write is what makes the first two destructive: any file added to a
+    package subtree changes its ``package_sha256``, turning one published
+    record into another.  ``path`` need not exist; a missing directory is
+    judged by its ancestors and cannot contain a package.
+
+    This is a pure check: it reads no package document and writes nothing.
+    """
+
+    try:
+        candidate = Path(path).expanduser().resolve()
+    except OSError:  # pragma: no cover - defensive: an unresolvable path
+        candidate = Path(path).expanduser().absolute()
+    for directory in (candidate, *candidate.parents):
+        if _is_run_package_root(directory):
+            return True
+    try:
+        children = list(candidate.iterdir()) if candidate.is_dir() else []
+    except OSError:  # pragma: no cover - defensive: an unreadable subtree
+        return False
+    return any(child.is_dir() and _is_run_package_root(child) for child in children)
+
+
 def _time_values(evidence: RunEvidence) -> list[float]:
     times: list[float] = []
     for index, row in enumerate(evidence.samples):
@@ -659,6 +706,7 @@ __all__ = [
     "REPORT_SCHEMA",
     "MAX_SPECTRUM_BINS",
     "hann_window",
+    "looks_like_a_run_package",
     "ripple_statistics",
     "spectrum",
     "thd",

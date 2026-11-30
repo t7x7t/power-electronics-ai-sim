@@ -40,6 +40,7 @@
 | `pe-sim.topology-samples.v1` | `pe_sim.cli` | `simulate-topology --output-dir` 写出的逐点样本（`time_s` + 每个信号）。 |
 | `pe-sim.waveform-metrics.v1` | `pe_sim.waveform_metrics` | 从一个已求解窗口测出的能量平衡、效率、实测占空比与电感电流统计。 |
 | `pe-sim.spec-validation.v1` | `pe_sim.spec_validation` | 实验文档的校验信封：`ok`、`error_count`、`warning_count`、`issues[]`、`checked[]`。 |
+| `pe-sim.acceptance-spec.v1` | `pe_sim.spec_check` | 用户编写的验收目标（独立文件，位于 run 目录之外）：`experiment_id`、可选 `analysis.kind`、可选 `requirements`、`targets[]`。封闭键集，未知键拒绝。 |
 
 ### 3.2 拒绝与失败
 
@@ -58,6 +59,9 @@
 | `pe-sim.run-inspection.v1` | `pe_sim.inspection` | 已发布运行目录的检视结果。 |
 | `pe-sim.run-catalog.v1` | `pe_sim.catalog` | 运行目录的清单。 |
 | `pe-sim.run-review.v1` | `pe_sim.review` | 评审记录。 |
+| `pe-sim.change-set.v1` | `pe_sim.change_set` | 两个运行目录记录配置的只读差异：参数行（含 `delta`/`ratio`）、组件/网络/调度变化、未归类顶层键与 `unsupported` 原因。 |
+| `pe-sim.run-summary.v1` | `pe_sim.run_summary` | `run-summary` 的只读聚合视图：证据等级、完整性、gate、合格/适用性/安全、claim、血统、一致性比较与 `sources`。不重算等级、不猜分析类型、不写包（`is_evidence=false`）。 |
+| `pe-sim.acceptance-check.v1` | `pe_sim.spec_check` | 一份验收目标对一个运行包的只读判定：`requirements[]`、`targets[]`、三态 `verdict`、计数与 `unknown_metrics`。`unknown` 绝不升级为 `pass`，且 `is_evidence=false`。 |
 
 ### 3.4 来源与身份
 
@@ -83,6 +87,7 @@
 | `pe-sim.ac-analysis.v1` | `pe_sim.ac_analysis` | 单点线性化小信号结果。 |
 | `pe-sim.impedance-analysis.v1` | `pe_sim.impedance_analysis` | 输入/输出阻抗与 Middlebrook 比。 |
 | `pe-sim.derived-report.v1` | `pe_sim.derive` | 从已有运行派生的报告。 |
+| `pe-sim.summary-metrics.v1` | `pe_sim.summary_metrics` | 一次运行的四个汇总指标（超调、调节时间、稳态误差、峰峰值），带口径键与不可测原因；`evidence_gate` 恒为 `none`，**不是证据**。 |
 | `pe-sim.claim.v1` | `pe_sim.claim` | 一条可被证据支持或反驳的声明。 |
 | `pe-sim.compatibility.v1` | `pe_sim.compatibility` | 版本/环境兼容性判定。 |
 

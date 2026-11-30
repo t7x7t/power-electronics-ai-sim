@@ -69,6 +69,8 @@ from .backends import (
     user_config_path,
     write_user_config,
 )
+from .change_set import ChangeSetError, build_change_set, render_change_set
+from .derive import looks_like_a_run_package, write_derived_report
 from .dirty import FormalComparisonError, analyze_git_worktree
 from .environment import check_recommended_environment
 from .inspection import RunInspectionError, inspect_run
@@ -85,6 +87,14 @@ from .provenance import ExecutableBackendAdapter
 from .reproducibility import ToleranceSpec, audit_repeated_runs, compare_runs, cross_machine_evidence
 from .baseline import build_baseline_report
 from .catalog import scan_runs
+from .run_summary import build_run_summary, render_run_summary
+from .spec_check import (
+    AcceptanceSpecError,
+    check_acceptance,
+    load_acceptance_spec,
+    render_acceptance_check,
+)
+from .summary_metrics import build_summary_metrics, render_summary_metrics
 from .visualization_service import serve as serve_visualization
 from .workbench_export import export_run_to_workbench_fixture
 
@@ -643,6 +653,120 @@ def _run_simulate_topology(args) -> int:
     return 0
 
 
+def _parse_positive_int(raw: str, label: str) -> int:
+    """Parse one positive integer option, refusing anything else with prose."""
+
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        raise ValueError(f"{label} must be an integer, got {raw!r}") from None
+    if value <= 0:
+        raise ValueError(f"{label} must be positive, got {value}")
+    return value
+
+
+def _parse_positive_float(raw: str, label: str) -> float:
+    """Parse one finite positive float option, refusing anything else."""
+
+    try:
+        value = float(str(raw).strip())
+    except (TypeError, ValueError):
+        raise ValueError(f"{label} must be a number, got {raw!r}") from None
+    if not math.isfinite(value) or value <= 0.0:
+        raise ValueError(f"{label} must be finite and positive, got {raw!r}")
+    return value
+
+
+def _parse_power_pair(raw: str) -> tuple[str, str]:
+    """Parse ``VOLTAGE:CURRENT``; both field names must be non-empty."""
+
+    parts = str(raw).split(":")
+    if len(parts) != 2:
+        raise ValueError(f"--power-pair expects VOLTAGE:CURRENT, got {raw!r}")
+    voltage, current = (part.strip() for part in parts)
+    if not voltage or not current:
+        raise ValueError(f"--power-pair expects two non-empty field names, got {raw!r}")
+    return voltage, current
+
+
+def _run_derive_report(args) -> int:
+    """Write one derived-metric report, refusing any destination in a package.
+
+    ``write_derived_report`` keeps its own contract and its own formulas; this
+    surface adds exactly one gate around it.  ``_assert_outside_run`` compares
+    the *source* package with the destination, so it cannot see that the
+    destination is a *different* run package - and any write into a package
+    changes its ``package_sha256``, turning one published record into another.
+    The gate refuses a destination that is, lies inside, or directly holds a
+    run package, with the shared rejection envelope and the stable reason
+    ``destination_is_a_run_package``.
+
+    Option syntax is validated here because an argparse ``type=`` failure exits
+    the process with argparse's own text; a refused option must come back as
+    ``pe-sim.rejection.v1`` like every other refusal.
+    """
+
+    try:
+        max_bytes = (
+            None
+            if args.max_bytes is None
+            else _parse_positive_int(args.max_bytes, "--max-bytes")
+        )
+        fundamental_hz = (
+            None
+            if args.fundamental_hz is None
+            else _parse_positive_float(args.fundamental_hz, "--fundamental-hz")
+        )
+        power_pair = (
+            None if args.power_pair is None else _parse_power_pair(args.power_pair)
+        )
+    except ValueError as exc:
+        _emit_rejection(
+            "CONFIG_REJECTED",
+            "invalid_request",
+            str(exc),
+            reason="invalid_derive_report_option",
+            scope="derive_report",
+        )
+        return 2
+
+    if looks_like_a_run_package(args.destination):
+        _emit_rejection(
+            "CONFIG_REJECTED",
+            "invalid_request",
+            (
+                f"destination {args.destination} is a run package, lies inside one, "
+                "or directly contains one; writing there would change its "
+                "package_sha256"
+            ),
+            reason="destination_is_a_run_package",
+            scope="derive_report",
+        )
+        return 2
+
+    result = write_derived_report(
+        args.run_dir,
+        args.destination,
+        signals=args.signal,
+        fundamental_hz=fundamental_hz,
+        power_pair=power_pair,
+        **({} if max_bytes is None else {"max_bytes": max_bytes}),
+    )
+    if args.json:
+        print(json.dumps(result, sort_keys=True))
+        return 0
+
+    print(f"{args.run_dir} -> {Path(result['path']).parent}")
+    for name, entry in result["report"]["metrics"].items():
+        line = f"{name}: ripple_pp={entry['ripple']['peak_to_peak']:.6g}"
+        thd_entry = entry.get("thd")
+        if isinstance(thd_entry, Mapping):
+            line += f" thd={thd_entry['thd']:.6g}"
+        print(line)
+    print(f"sha256: {result['sha256']}")
+    return 0
+
+
 def _validate_run_document(document: dict[str, Any]) -> None:
     """Refuse a document before anything is built or written.
 
@@ -865,6 +989,111 @@ def main(argv: list[str] | None = None) -> int:
     )
     parameter_view.add_argument("run_dir", type=Path)
     parameter_view.add_argument("--compact", action="store_true", help="emit single-line JSON")
+    change_set = sub.add_parser(
+        "change-set",
+        help="compare the recorded configuration of two run directories",
+    )
+    change_set.add_argument("new_run_dir", type=Path, help="the run to describe (the 'to' side)")
+    change_set.add_argument(
+        "--previous",
+        type=Path,
+        required=True,
+        help="the run to compare against (the 'from' side)",
+    )
+    change_set.add_argument(
+        "--json",
+        action="store_true",
+        help="emit the single-line pe-sim.change-set.v1 envelope instead of a summary",
+    )
+    run_summary = sub.add_parser(
+        "run-summary",
+        help="aggregate one published run package without recomputing or writing",
+    )
+    run_summary.add_argument("run_dir", type=Path, help="the run package to summarize")
+    run_summary.add_argument(
+        "--spec",
+        type=Path,
+        default=None,
+        help=(
+            "acceptance spec to check the package against; defaults to "
+            "<run_dir>/../specs/<experiment_id>.json"
+        ),
+    )
+    run_summary.add_argument(
+        "--json",
+        action="store_true",
+        help="emit the single-line pe-sim.run-summary.v1 envelope instead of a summary",
+    )
+    run_metrics = sub.add_parser(
+        "run-metrics",
+        help="report the four result metrics of one run package without writing",
+    )
+    run_metrics.add_argument("run_dir", type=Path, help="the run package to measure")
+    run_metrics.add_argument(
+        "--json",
+        action="store_true",
+        help="emit the single-line pe-sim.summary-metrics.v1 envelope instead of a summary",
+    )
+    derive_report = sub.add_parser(
+        "derive-report",
+        help="write one derived ripple/spectrum/THD report for a published run package",
+    )
+    derive_report.add_argument("run_dir", type=Path, help="the published run package to derive from")
+    derive_report.add_argument(
+        "destination",
+        type=Path,
+        help="directory that receives derived-report.json; must not be a run package",
+    )
+    derive_report.add_argument(
+        "--signal",
+        action="append",
+        default=None,
+        metavar="NAME",
+        help="sample field to analyse; defaults to every numeric field except time_s; repeatable",
+    )
+    derive_report.add_argument(
+        "--fundamental-hz",
+        default=None,
+        metavar="HZ",
+        help="declared fundamental for the per-signal THD; must be finite and positive",
+    )
+    derive_report.add_argument(
+        "--power-pair",
+        default=None,
+        metavar="VOLTAGE:CURRENT",
+        help="two sample fields for one power-factor reading",
+    )
+    derive_report.add_argument(
+        "--max-bytes",
+        default=None,
+        metavar="N",
+        help="refuse a report larger than N bytes; must be a positive integer",
+    )
+    derive_report.add_argument(
+        "--json",
+        action="store_true",
+        help="emit the write_derived_report result (path, sha256, report) as single-line JSON",
+    )
+    check_acceptance_parser = sub.add_parser(
+        "check-acceptance",
+        help="check one published run package against a declared acceptance spec",
+    )
+    check_acceptance_parser.add_argument(
+        "spec",
+        type=Path,
+        help="the pe-sim.acceptance-spec.v1 document, outside the run package",
+    )
+    check_acceptance_parser.add_argument(
+        "--run",
+        type=Path,
+        required=True,
+        help="the run package to check",
+    )
+    check_acceptance_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="emit the single-line pe-sim.acceptance-check.v1 envelope",
+    )
     confirm_parameters = sub.add_parser(
         "confirm-parameters",
         help="write a detached parameter confirmation outside the run package",
@@ -1204,6 +1433,88 @@ def main(argv: list[str] | None = None) -> int:
                 )
             )
             return 0
+        elif args.command == "change-set":
+            change_set = build_change_set(args.new_run_dir, args.previous)
+            if args.json:
+                # ``sort_keys`` plus every list being built in a fixed order is
+                # what makes two calls on the same pair byte-identical.
+                print(json.dumps(change_set, sort_keys=True))
+            else:
+                print(render_change_set(change_set))
+            return 0
+        elif args.command == "run-summary":
+            try:
+                summary = build_run_summary(args.run_dir, spec_path=args.spec)
+            except RunInspectionError as exc:
+                # A directory that is not a run package is a refused request,
+                # not a summary of an empty run.  The existing code is reused
+                # and ``scope`` names the surface, as ``change_set`` does.
+                _emit_rejection(
+                    "RUN_INSPECTION_REJECTED",
+                    "run_inspection_rejected",
+                    str(exc),
+                    scope="run_summary",
+                )
+                return 2
+            if args.json:
+                # ``sort_keys`` plus every list being built in a recorded or
+                # fixed order is what makes two calls byte-identical.
+                print(json.dumps(summary, sort_keys=True))
+            else:
+                print(render_run_summary(summary))
+            return 0
+        elif args.command == "run-metrics":
+            try:
+                metrics = build_summary_metrics(args.run_dir)
+            except RunInspectionError as exc:
+                # A directory that is not a run package is a refused request,
+                # not a run with zero metrics.  The existing code is reused and
+                # ``scope`` names the surface, as ``run_summary`` does.
+                _emit_rejection(
+                    "RUN_INSPECTION_REJECTED",
+                    "run_inspection_rejected",
+                    str(exc),
+                    scope="summary_metrics",
+                )
+                return 2
+            if args.json:
+                print(json.dumps(metrics, sort_keys=True))
+            else:
+                print(render_summary_metrics(metrics))
+            return 0
+        elif args.command == "derive-report":
+            return _run_derive_report(args)
+        elif args.command == "check-acceptance":
+            try:
+                spec = load_acceptance_spec(args.spec)
+            except AcceptanceSpecError as exc:
+                # A malformed spec is a refused request: no verdict can be
+                # computed from a document that does not validate.
+                _emit_rejection(
+                    "ACCEPTANCE_SPEC_REJECTED",
+                    "invalid_request",
+                    str(exc),
+                    reason=exc.reason,
+                    scope="acceptance_spec",
+                )
+                return 2
+            try:
+                check = check_acceptance(spec, args.run)
+            except RunInspectionError as exc:
+                _emit_rejection(
+                    "RUN_INSPECTION_REJECTED",
+                    "run_inspection_rejected",
+                    str(exc),
+                    scope="acceptance_check",
+                )
+                return 2
+            if args.json:
+                print(json.dumps(check, sort_keys=True))
+            else:
+                print(render_acceptance_check(check))
+            # ``unknown`` is deliberately exit code 3, never 0: a shell ``&&``
+            # chain must not treat "could not decide" as success.
+            return {"pass": 0, "fail": 1, "unknown": 3}[check["verdict"]]
         elif args.command == "confirm-parameters":
             confirmation = build_confirmation(
                 args.run_dir,
@@ -1334,6 +1645,17 @@ def main(argv: list[str] | None = None) -> int:
             "run_inspection_rejected",
             str(exc),
             scope="parameter_view" if isinstance(exc, ParameterViewError) else "parameter_confirmation",
+        )
+        return 2
+    except ChangeSetError as exc:
+        # A change set that cannot be built is a run-inspection outcome: the
+        # path was not a run directory.  The existing code is reused and the
+        # ``scope`` value names the surface, exactly as ``parameter_view`` does.
+        _emit_rejection(
+            "RUN_INSPECTION_REJECTED",
+            "run_inspection_rejected",
+            str(exc),
+            scope="change_set",
         )
         return 2
     except ReviewError as exc:
