@@ -1,5 +1,8 @@
 # Stage 8: Failure and Recovery Semantics (v1)
 
+> **SUPERSEDED（2026-11-30）**：本文件的现行替代见 `docs/44`、`docs/45`。
+> 保留仅作历史记录；其中的状态、路径、接口可能已过时，**不得作为实现或验收依据**。
+
 Stage 8 makes a failed or interrupted run impossible to mistake for a
 successful run. It covers the Python and file-transaction boundary only; it
 does not claim operating-system crash recovery or physical-model recovery.

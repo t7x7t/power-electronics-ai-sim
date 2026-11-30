@@ -1,5 +1,8 @@
 # Project Backlog and Stage Map (v0)
 
+> **SUPERSEDED（2026-11-30）**：本文件的现行替代见 `docs/43`、`docs/53`。
+> 保留仅作历史记录；其中的状态、路径、接口可能已过时，**不得作为实现或验收依据**。
+
 This document is the hand-off checklist for the complete project. It records
 what is implemented, what is only specified, and what must be reviewed before
 the project can claim the L0 goal. A passing test is evidence for the tested

@@ -1,5 +1,8 @@
 # Stage 6: Safety, Validity, and Qualification (v1)
 
+> **SUPERSEDED（2026-11-30）**：本文件的现行替代见 `docs/40`、`docs/45`。
+> 保留仅作历史记录；其中的状态、路径、接口可能已过时，**不得作为实现或验收依据**。
+
 Stage 6 makes machine checks explicit and extensible while preserving the
 simple `run_experiment(spec, plant, controller)` entry point. It is a runtime
 integrity boundary, not a claim of hardware safety or physical model validity.

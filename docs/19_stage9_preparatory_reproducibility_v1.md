@@ -1,5 +1,8 @@
 # Stage 9: Preparatory Reproducibility Slice (v1)
 
+> **SUPERSEDED（2026-11-30）**：本文件的现行替代见 `docs/53`。
+> 保留仅作历史记录；其中的状态、路径、接口可能已过时，**不得作为实现或验收依据**。
+
 This increment adds evidence tooling for the deterministic, project-owned
 Fake/Buck/Boost fixtures. It does **not** validate Ngspice, a physical model,
 or cross-machine numerical equivalence.

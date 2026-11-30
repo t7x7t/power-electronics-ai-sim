@@ -1,5 +1,8 @@
 # Stage 7: Provenance and Package Identity (v1)
 
+> **SUPERSEDED（2026-11-30）**：本文件的现行替代见 `docs/53`。
+> 保留仅作历史记录；其中的状态、路径、接口可能已过时，**不得作为实现或验收依据**。
+
 Stage 7 makes every run answer a narrow but important question: which source,
 runtime environment, model configuration, and controller configuration produced
 these artifacts? It does not certify the physical model or claim cross-machine

@@ -1,5 +1,8 @@
 # Stage 3 public contracts (incremental v1)
 
+> **SUPERSEDED（2026-11-30）**：本文件的现行替代见 `docs/24`。
+> 保留仅作历史记录；其中的状态、路径、接口可能已过时，**不得作为实现或验收依据**。
+
 This document records the small extension built on the v0 contracts. It is
 an interface and data-integrity contract, not a claim that a plant model is
 physically valid.
