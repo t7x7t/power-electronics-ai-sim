@@ -30,7 +30,7 @@ HERE = Path(__file__).resolve().parent
 MARKER = "demo-panels-v1"
 #: Closed plane vocabulary; it mirrors ``PANEL_NEEDS`` in ``demo.js`` exactly.
 #: A plane must be listed in both places or a manifest using it is rejected.
-NEEDS = ("trace", "topology", "outputs", "parameters", "review", "summary", "change")
+NEEDS = ("trace", "topology", "outputs", "parameters", "review", "summary", "pair")
 ID_RE = re.compile(r"^[a-z][a-z0-9-]{1,39}$")
 ENTRY_RE = re.compile(r"^[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*\.js$")
 FORBIDDEN = (

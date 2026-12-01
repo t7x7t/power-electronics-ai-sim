@@ -10,7 +10,7 @@ const SERVICE = (new URLSearchParams(window.location.search).get("service") || "
 /* 面板清单是唯一事实来源；下面的内置描述只在清单缺失/损坏时保证宿主仍可启动。 */
 const PANELS_FILE = "panels.json";
 const PANELS_MARKER = "demo-panels-v1";
-const PANEL_NEEDS = ["trace", "topology", "outputs", "parameters", "review", "summary", "change"];
+const PANEL_NEEDS = ["trace", "topology", "outputs", "parameters", "review", "summary", "pair"];
 const PANEL_ID_RE = /^[a-z][a-z0-9-]{1,39}$/;
 const PANEL_ENTRY_RE = /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\.js$/;
 const DEFAULT_PANELS = [
@@ -20,7 +20,7 @@ const DEFAULT_PANELS = [
   { id: "outputs", title: "结构化输出", needs: ["outputs"] },
   { id: "parameters", title: "参数视图", needs: ["parameters"] },
   { id: "review", title: "审阅", needs: ["review"] },
-  { id: "change", title: "与上一次的差异", needs: ["change"] }
+  { id: "change", title: "与上一次的差异", needs: ["pair"] }
 ];
 const GROUPS = [
   { name: "可引用", tone: "chip-ok", icon: "i-circle-check", rule: "published === true 且在 discovery 中，且 evidence_level ∈ {comparable, limited}" },
@@ -603,44 +603,83 @@ function summaryPanel(result) {
   return `<p class="mono">${esc(fact)}</p><p>${esc(goal)}</p>${body}`;
 }
 
-/* 与上一次的差异：纯函数，只读 change-set 信封；参数行最多 MAX_ROWS 条，其余只报条数。
+/* 与上一次的差异：纯函数，只读 pair 平面
+   （{schema_version, plane:"pair", is_evidence:false, change:<change-set>, sides:{from,to,from_reason}}）。
+   第一行点名“在跟哪一次运行比”；“两侧结论”并排上一次/这一次，只陈述“从 X 变为 Y”，不判断哪个更好。
+   要点上限：参数差异最多 MAX_ROWS 条，两侧结论表最多 MAX_SIDE_ROWS 行。
    409（no_previous_run）由 request() 抛成 Error，这里与其它面板一样只呈现 reason。 */
 function changePanel(result) {
   if (result.status !== "fulfilled") return errorBox(failText(result.reason));
   const MAX_ROWS = 8;
+  const MAX_SIDE_ROWS = 4;
   const envelope = result.value && typeof result.value === "object" ? result.value : {};
-  const pairing = envelope.pairing && typeof envelope.pairing === "object" ? envelope.pairing : {};
-  const unsupported = envelope.unsupported && typeof envelope.unsupported === "object" ? envelope.unsupported : null;
-  const components = envelope.components && typeof envelope.components === "object" ? envelope.components : null;
-  const nets = envelope.nets && typeof envelope.nets === "object" ? envelope.nets : {};
-  const schedule = envelope.schedule && typeof envelope.schedule === "object" ? envelope.schedule : {};
+  const change = envelope.change && typeof envelope.change === "object" ? envelope.change : {};
+  const sides = envelope.sides && typeof envelope.sides === "object" ? envelope.sides : {};
+  const from = sides.from && typeof sides.from === "object" ? sides.from : null;
+  const to = sides.to && typeof sides.to === "object" ? sides.to : {};
+  const changeFrom = change.from && typeof change.from === "object" ? change.from : {};
+  const changeTo = change.to && typeof change.to === "object" ? change.to : {};
+  const pairing = change.pairing && typeof change.pairing === "object" ? change.pairing : {};
+  const head = `<p class="mono">${esc(dash(changeFrom.run_id))} → ${esc(dash(changeTo.run_id))} · pairing: ${esc(dash(pairing.rule))}</p>`;
+  const sideText = {
+    claim: (side) => {
+      const claim = side.claim && typeof side.claim === "object" ? side.claim : {};
+      const narrowed = Array.isArray(claim.narrowed_by) ? claim.narrowed_by.length : 0;
+      const conclusion = String(dash(claim.conclusion));
+      return narrowed ? `${conclusion}（限制 ${narrowed} 条）` : conclusion;
+    },
+    evidence: (side) => String(dash(side.evidence && typeof side.evidence === "object" ? side.evidence.level : null)),
+    qualification: (side) => String(dash(side.qualification && typeof side.qualification === "object" ? side.qualification.level : null)),
+    acceptance: (side) => {
+      const acceptance = side.acceptance && typeof side.acceptance === "object" ? side.acceptance : {};
+      if (acceptance.verdict === null || acceptance.verdict === undefined) {
+        return `未声明（${shorten(side.acceptance_reason || "未记录原因", 80)}）`;
+      }
+      const counts = acceptance.counts && typeof acceptance.counts === "object" ? acceptance.counts : {};
+      return `${formatValue(acceptance.verdict)}（pass ${formatValue(counts.pass)} / fail ${formatValue(counts.fail)} / unknown ${formatValue(counts.unknown)}）`;
+    }
+  };
+  const sideRows = ["claim", "evidence", "qualification", "acceptance"].slice(0, MAX_SIDE_ROWS).map((label) => {
+    const before = sideText[label](from || {});
+    const after = sideText[label](to);
+    return `<tr><td>${esc(label)}</td><td>${esc(before)}</td><td>${esc(after)}</td><td>${before === after ? "" : "已变化"}</td></tr>`;
+  }).join("");
+  const sideSection = from
+    ? `<h4>两侧结论（上一次 / 这一次）</h4><table><thead><tr><th>事项</th><th>上一次</th><th>这一次</th><th>变化</th></tr></thead><tbody>${sideRows}</tbody></table>`
+    : `<h4>两侧结论</h4><p class="empty-state">上一次的结论未知：${esc(shorten(sides.from_reason || "未记录原因", 160))}</p>`;
+  const unsupported = change.unsupported && typeof change.unsupported === "object" ? change.unsupported : null;
+  const components = change.components && typeof change.components === "object" ? change.components : null;
+  const nets = change.nets && typeof change.nets === "object" ? change.nets : {};
+  const schedule = change.schedule && typeof change.schedule === "object" ? change.schedule : {};
   const sizeOf = (list) => (Array.isArray(list) ? list.length : 0);
-  const parameterChanges = sizeOf(envelope.parameters);
-  const unclassifiedCount = sizeOf(envelope.unclassified);
+  const parameterChanges = sizeOf(change.parameters);
+  const unclassifiedCount = sizeOf(change.unclassified);
   const structureChanges = components
     ? sizeOf(components.added) + sizeOf(components.removed) + sizeOf(components.changed) + sizeOf(nets.added) + sizeOf(nets.removed)
     : 0;
   const scheduleChanged = schedule.changed === true;
-  const head = `<p class="mono">pairing: ${esc(dash(pairing.rule))}</p>`;
-  if (unsupported) return head + errorBox(`参数未比较：${dash(unsupported.reason)}`);
-  if (!parameterChanges && !unclassifiedCount && !structureChanges && !scheduleChanged) {
-    return head + '<p class="empty-state">无差异</p>';
+  const rows = [];
+  if (!unsupported) {
+    (Array.isArray(change.parameters) ? change.parameters : []).slice(0, MAX_ROWS).forEach((row) => {
+      const arithmetic = [];
+      if (row && row.delta !== null && row.delta !== undefined) arithmetic.push(`delta=${formatValue(row.delta)}`);
+      if (row && row.ratio !== null && row.ratio !== undefined) arithmetic.push(`ratio=${formatValue(row.ratio)}`);
+      const suffix = arithmetic.length ? ` (${arithmetic.join(", ")})` : "";
+      rows.push(`${dash(row && row.section)}.${dash(row && row.name)}: ${formatValue(row && row.before)} → ${formatValue(row && row.after)}${suffix}`);
+    });
+    if (parameterChanges > MAX_ROWS) rows.push(`还有 ${parameterChanges - MAX_ROWS} 条（参数差异未显示）`);
+    if (components) rows.push(`组件 +${sizeOf(components.added)} -${sizeOf(components.removed)} ~${sizeOf(components.changed)}`);
+    if (components) rows.push(`nets +${sizeOf(nets.added)} -${sizeOf(nets.removed)}`);
+    if (scheduleChanged) rows.push(`输入调度：已变化（事件 ${formatValue(schedule.events_before)} → ${formatValue(schedule.events_after)}）`);
+    if (unclassifiedCount) rows.push(`未归类差异 ${unclassifiedCount} 条`);
+    if (!components) rows.push(`结构未比较：${shorten(typeof change.components_reason === "string" ? change.components_reason : "未记录原因", 160)}`);
   }
-  const rows = (Array.isArray(envelope.parameters) ? envelope.parameters : []).slice(0, MAX_ROWS).map((row) => {
-    const arithmetic = [];
-    if (row && row.delta !== null && row.delta !== undefined) arithmetic.push(`delta=${formatValue(row.delta)}`);
-    if (row && row.ratio !== null && row.ratio !== undefined) arithmetic.push(`ratio=${formatValue(row.ratio)}`);
-    const suffix = arithmetic.length ? ` (${arithmetic.join(", ")})` : "";
-    return `${dash(row && row.section)}.${dash(row && row.name)}: ${formatValue(row && row.before)} → ${formatValue(row && row.after)}${suffix}`;
-  });
-  if (parameterChanges > MAX_ROWS) rows.push(`还有 ${parameterChanges - MAX_ROWS} 条（参数差异未显示）`);
-  if (components) rows.push(`组件 +${sizeOf(components.added)} -${sizeOf(components.removed)} ~${sizeOf(components.changed)}`);
-  if (components) rows.push(`nets +${sizeOf(nets.added)} -${sizeOf(nets.removed)}`);
-  if (scheduleChanged) rows.push(`输入调度：已变化（事件 ${formatValue(schedule.events_before)} → ${formatValue(schedule.events_after)}）`);
-  if (unclassifiedCount) rows.push(`未归类差异 ${unclassifiedCount} 条`);
-  if (!components) rows.push(`结构未比较：${shorten(typeof envelope.components_reason === "string" ? envelope.components_reason : "未记录原因", 160)}`);
-  const body = rows.length ? `<ul>${rows.map((line) => `<li>${esc(line)}</li>`).join("")}</ul>` : "";
-  return head + body;
+  const diffSection = unsupported
+    ? errorBox(`参数未比较：${dash(unsupported.reason)}`)
+    : (parameterChanges || unclassifiedCount || structureChanges || scheduleChanged
+      ? `<ul>${rows.map((line) => `<li>${esc(line)}</li>`).join("")}</ul>`
+      : '<p class="empty-state">参数与结构无差异</p>');
+  return head + sideSection + diffSection;
 }
 
 /* ---------------- 选择运行：各平面各自失败、各自呈现 ---------------- */
@@ -663,7 +702,7 @@ async function selectRun(runId) {
     topology: [`${base}/topology`, true], trace: [`${base}/trace`, true],
     outputs: [`${base}/outputs`, true], parameters: [`${base}/parameters`, true],
     review: [`${base}/review`, false], summary: [`${base}/summary`, true],
-    change: [`${base}/change-set`, true]
+    pair: [`${base}/pair`, true]
   };
   const planes = neededPlanes();
   const settled = await Promise.allSettled(planes.map((plane) => request(PLANS[plane][0], PLANS[plane][1])));

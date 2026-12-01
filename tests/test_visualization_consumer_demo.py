@@ -36,7 +36,7 @@ REQUIRED_IDS = (
     "panel-rack", "live-region",
 )
 PANEL_NAMES = frozenset({"provenance", "topology", "trace", "outputs", "parameters", "review", "summary", "change"})
-PANEL_NEEDS = frozenset({"trace", "topology", "outputs", "parameters", "review", "summary", "change"})
+PANEL_NEEDS = frozenset({"trace", "topology", "outputs", "parameters", "review", "summary", "pair"})
 PANELS_MARKER = "demo-panels-v1"
 PROVENANCE_EXEMPT = frozenset({"LICENSES.md", "README.md"})
 #: ``__future__`` is a compiler directive, not a runtime dependency.
@@ -606,9 +606,11 @@ def test_summary_panel_never_becomes_a_field_dump() -> None:
 # --- H. the change plane states what differs from the previous run ------------
 #
 # Same constraint as G: no browser and no JS engine, so the renderer is checked
-# as source text.  The envelope is ``pe-sim.change-set.v1``
-# (``src/pe_sim/change_set.py``); the panel must read its documented keys and
-# never request anything itself.
+# as source text.  The plane is the service's ``pair`` envelope: it nests the
+# unchanged ``pe-sim.change-set.v1`` document under ``change`` and adds a
+# verbatim projection of both runs' conclusions under ``sides``.  The panel must
+# read those documented keys, never request anything itself, and it must state
+# "from X to Y" without judging which side is better.
 
 
 def _change_source() -> str:
@@ -623,14 +625,19 @@ def test_the_change_plane_is_declared_and_the_manifest_ships_the_panel() -> None
     )
     assert declared, "demo.js must declare the closed plane vocabulary in PANEL_NEEDS"
     planes = re.findall(r'"([a-z]+)"', declared.group(1))
-    assert "change" in planes, f"PANEL_NEEDS must list the change plane; got {planes}"
+    assert "pair" in planes, f"PANEL_NEEDS must list the pair plane; got {planes}"
+    assert "change" not in planes, (
+        "the panel reads the pair plane now; a stale 'change' plane would fetch nothing"
+    )
 
     data = json.loads(_read_text(ROOT / "panels.json"))
     panels = {panel.get("id"): panel for panel in data["panels"]}
     assert "change" in panels, (
         f"panels.json must ship the change panel; got {sorted(map(str, panels))}"
     )
-    assert panels["change"].get("needs") == ["change"], "the panel reads exactly one plane"
+    assert panels["change"].get("needs") == ["pair"], (
+        "the panel reads exactly one plane: pair"
+    )
     assert panels["change"].get("title") == "与上一次的差异", (
         "the title states what is compared"
     )
@@ -643,12 +650,21 @@ def test_the_change_plane_is_declared_and_the_manifest_ships_the_panel() -> None
     )
 
 
-def test_the_change_renderer_reads_the_contract_keys() -> None:
+def test_verify_panels_accepts_the_pair_plane() -> None:
+    module = _verify_panels_module()
+    problems = module.check(ROOT / "panels.json")
+    assert problems == [], "panels.json must stay valid: " + "; ".join(problems)
+    assert "pair" in module.NEEDS, (
+        "verify_panels.py mirrors PANEL_NEEDS; a plane accepted there must be accepted here"
+    )
+
+
+def test_the_change_renderer_reads_the_pair_envelope_keys() -> None:
     body = _change_source()
     assert "function changePanel(result)" in body, (
         "the renderer takes the settled plane result, like every other panel"
     )
-    for key in ("pairing", "unclassified", "unsupported"):
+    for key in ("envelope.change", "sides", "pairing", "unclassified", "unsupported"):
         assert key in body, (
             f"the change panel must read the contract key {key!r}, not a self-invented one"
         )
@@ -660,33 +676,75 @@ def test_the_change_renderer_reads_the_contract_keys() -> None:
     )
 
 
+def test_the_change_renderer_names_the_run_it_compares_against() -> None:
+    body = _change_source()
+    assert "changeFrom.run_id" in body and "changeTo.run_id" in body, (
+        "the first line must name the two runs by the ids recorded in the change set"
+    )
+    assert "pairing.rule" in body, (
+        "the first line must say which pairing rule produced the from side"
+    )
+    assert " → " in body, "the two ids are shown in the reading direction, from to"
+
+
+def test_the_change_renderer_compares_both_sides_side_by_side() -> None:
+    body = _change_source()
+    for label in ("claim", "evidence", "qualification", "acceptance"):
+        assert f'"{label}"' in body, f"the two-sides table must have a {label} row"
+    assert "sides.from" in body and "sides.to" in body, (
+        "both projections are read from the pair envelope"
+    )
+    assert "sides.from_reason" in body, (
+        "an unknown previous conclusion is stated, not omitted"
+    )
+    assert "已变化" in body, "a differing row is marked; an equal row is not"
+    assert "<table>" in body, "the two sides are a table, one row per conclusion field"
+
+
+def test_the_change_renderer_never_judges_the_two_sides() -> None:
+    body = _change_source()
+    for word in ("更好", "更差", "改善", "退步"):
+        assert word not in body, (
+            "the panel states what changed; it must not judge which side is better "
+            f"(found {word!r})"
+        )
+
+
 def test_the_change_renderer_only_renders() -> None:
     body = _change_source()
     for token in ("fetch(", "http", "POST", "PUT", "DELETE"):
         assert token not in body, f"the change renderer must only render; found {token!r}"
 
 
-def test_the_change_renderer_caps_the_parameter_rows() -> None:
+def test_the_change_renderer_caps_the_rows() -> None:
     body = _change_source()
-    assert re.search(r"MAX_ROWS\s*=\s*8", body), "the row cap must be one named constant"
+    assert re.search(r"MAX_ROWS\s*=\s*8", body), "the parameter-row cap must be one named constant"
     assert "slice(0, MAX_ROWS)" in body, "the cap must truncate the rows, not merely be declared"
     assert "还有" in body and "条" in body, (
         "the truncated case must state how many rows are not shown"
+    )
+    assert re.search(r"MAX_SIDE_ROWS\s*=\s*4", body), (
+        "the two-sides table is capped at its four conclusion rows"
+    )
+    assert "slice(0, MAX_SIDE_ROWS)" in body, (
+        "the side-row cap must truncate, not merely be declared"
     )
 
 
 def test_the_change_renderer_states_the_clean_case() -> None:
     body = _change_source()
-    assert "无差异" in body, "the no-difference case is a sentence, not a blank panel"
+    assert "参数与结构无差异" in body, (
+        "the clean case is a sentence about the change set, not a blank panel"
+    )
     assert 'class="empty-state"' in body, (
         "the clean case uses the page's existing empty-state style"
     )
 
 
-def test_demo_js_fetches_the_change_plane_and_routes_it_to_the_renderer() -> None:
+def test_demo_js_fetches_the_pair_plane_and_routes_it_to_the_renderer() -> None:
     js = _read_text(ROOT / "demo.js")
-    assert "change: [`${base}/change-set`, true]" in js, (
-        "selectRun must request /v1/runs/<runId>/change-set through the same PLANS table"
+    assert "pair: [`${base}/pair`, true]" in js, (
+        "selectRun must request /v1/runs/<runId>/pair through the same PLANS table"
     )
     assert "change: changePanel" in js, "the built-in renderer must be reachable from RENDERERS"
 
@@ -697,7 +755,7 @@ def test_the_change_panel_survives_a_missing_manifest() -> None:
     js = _read_text(ROOT / "demo.js")
     defaults = re.search(r"const DEFAULT_PANELS = \[(.*?)\];", js, re.DOTALL)
     assert defaults, "demo.js must keep DEFAULT_PANELS as the fallback"
-    assert '{ id: "change", title: "与上一次的差异", needs: ["change"] }' in defaults.group(1), (
-        "the fallback must mount the change panel too"
+    assert '{ id: "change", title: "与上一次的差异", needs: ["pair"] }' in defaults.group(1), (
+        "the fallback must mount the change panel with the same plane name"
     )
 

@@ -177,6 +177,7 @@ GET /v1/runs/{run_id}/outputs
 GET /v1/runs/{run_id}/parameters
 GET /v1/runs/{run_id}/review
 GET /v1/runs/{run_id}/change-set
+GET /v1/runs/{run_id}/pair
 ```
 
 - `GET /health` returns service status and `read_only: true`.
@@ -207,6 +208,20 @@ GET /v1/runs/{run_id}/change-set
   `error.code = "no_previous_run"` and a message naming the reason and asking
   for `--previous`. The envelope is returned unchanged (no wrapper, no extra
   keys), and neither directory is written to.
+- `GET /v1/runs/{run_id}/pair` returns the same change set nested under
+  `change` plus a **verbatim projection** of each side's recorded conclusion
+  under `sides.from` / `sides.to`: `run_id`, `status`, `claim.conclusion`,
+  `claim.narrowed_by`, `evidence.level`, `qualification.level`,
+  `acceptance.verdict`, `acceptance.counts`, `acceptance_reason`. Every value is
+  copied from that run's `pe-sim.run-summary.v1`; the route derives nothing and
+  judges neither side. The two sides are deliberately asymmetric: an
+  unreadable current package keeps the shared `422 invalid_run`, while an
+  unreadable earlier package returns `200` with `sides.from = null` and a
+  `from_reason`, because a previous package that can no longer be read is a
+  fact a reader needs, not a reason to fail the whole view. The response shell
+  is `pe-sim.visualization-service.v1` with `plane = "pair"`; it is a
+  convenience composition, not a new evidence envelope, so `docs/68` is
+  unchanged.
 
 `/v1/discovery` lists only verified, displayable reference runs.  Each plane
 route verifies the run package before returning a contract.

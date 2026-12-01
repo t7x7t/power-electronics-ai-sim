@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import re
-from typing import Any
+from typing import Any, Mapping
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .change_set import CHANGE_SET_SCHEMA, ChangeSetError, build_change_set
@@ -44,6 +44,54 @@ def _json_bytes(value: Any) -> bytes:
 
 def _error(status: HTTPStatus, code: str, message: str) -> VisualizationServiceError:
     return VisualizationServiceError(status, code, message)
+
+
+def _pair_text(value: Any) -> str | None:
+    """Return a recorded string verbatim; anything else is ``None``.
+
+    An empty string is treated as unrecorded: it cannot be shown as a value and
+    must not be coerced into a token a reader could mistake for a conclusion.
+    """
+
+    return value if isinstance(value, str) and value else None
+
+
+def _pair_projection(summary: Mapping[str, Any]) -> dict[str, Any]:
+    """Copy the conclusion-bearing fields out of one run summary, verbatim.
+
+    This is a projection, never a second reading: every value is the value
+    ``build_run_summary`` already produced, so the pairing view cannot
+    disagree with the single-run view it is built from.  A field the summary
+    does not record stays ``None`` and ``narrowed_by`` stays empty when it is
+    not a list; nothing is coerced to ``0``, ``False`` or ``""``, because
+    those read as "compared and found empty".
+    """
+
+    claim = summary.get("claim")
+    claim_map = claim if isinstance(claim, Mapping) else {}
+    narrowed = claim_map.get("narrowed_by")
+    evidence = summary.get("evidence")
+    evidence_map = evidence if isinstance(evidence, Mapping) else {}
+    qualification = summary.get("qualification")
+    qualification_map = qualification if isinstance(qualification, Mapping) else {}
+    acceptance = summary.get("acceptance")
+    acceptance_map = acceptance if isinstance(acceptance, Mapping) else {}
+    counts = acceptance_map.get("counts")
+    return {
+        "run_id": _pair_text(summary.get("run_id")),
+        "status": _pair_text(summary.get("status")),
+        "claim": {
+            "conclusion": _pair_text(claim_map.get("conclusion")),
+            "narrowed_by": list(narrowed) if isinstance(narrowed, list) else [],
+        },
+        "evidence": {"level": _pair_text(evidence_map.get("level"))},
+        "qualification": {"level": _pair_text(qualification_map.get("level"))},
+        "acceptance": {
+            "verdict": _pair_text(acceptance_map.get("verdict")),
+            "counts": dict(counts) if isinstance(counts, Mapping) else None,
+        },
+        "acceptance_reason": _pair_text(summary.get("acceptance_reason")),
+    }
 
 
 def _safe_run_dir(root: Path, run_id: str) -> Path:
@@ -267,6 +315,47 @@ def create_server(runs_root: str | Path, host: str = "127.0.0.1", port: int = 87
                 if change_set["to"]["run_id"] != run_id:
                     raise _error(HTTPStatus.NOT_FOUND, "run_not_found", "published run was not found")
                 self._send(HTTPStatus.OK, change_set)
+                return
+            if len(parts) == 5 and parts[:3] == ["", "v1", "runs"] and parts[4] == "pair":
+                # Pairing surface: the change set plus one verbatim projection
+                # of each side's recorded conclusion.  The ``to`` side stays
+                # strict, so an unreadable current package keeps the shared
+                # ``422 invalid_run`` meaning; the ``from`` side is best-effort
+                # on purpose, because a previous package that has since become
+                # unreadable is a fact this view can state in ``from_reason``
+                # rather than a reason to fail the whole read.
+                run_id = unquote(parts[3])
+                run_dir = _safe_run_dir(root, run_id)
+                try:
+                    change_set = build_change_set(run_dir)
+                except ChangeSetError as exc:
+                    raise _error(HTTPStatus.CONFLICT, "no_previous_run", str(exc)) from exc
+                if change_set["to"]["run_id"] != run_id:
+                    raise _error(HTTPStatus.NOT_FOUND, "run_not_found", "published run was not found")
+                to_summary = build_run_summary(run_dir)
+                from_run_id = change_set["from"]["run_id"]
+                from_summary: Mapping[str, Any] | None = None
+                from_reason: str | None = None
+                if not isinstance(from_run_id, str) or not from_run_id:
+                    from_reason = "the paired previous run records no run_id"
+                else:
+                    try:
+                        from_summary = build_run_summary(
+                            _safe_run_dir(root, from_run_id)
+                        )
+                    except (OSError, ValueError, VisualizationServiceError) as exc:
+                        from_reason = str(exc)
+                self._send(HTTPStatus.OK, {
+                    "schema_version": SERVICE_SCHEMA,
+                    "plane": "pair",
+                    "is_evidence": False,
+                    "change": change_set,
+                    "sides": {
+                        "from": None if from_summary is None else _pair_projection(from_summary),
+                        "to": _pair_projection(to_summary),
+                        "from_reason": from_reason,
+                    },
+                })
                 return
             if len(parts) == 5 and parts[:3] == ["", "v1", "runs"] and parts[4] in _PLANES:
                 run_id = unquote(parts[3])
