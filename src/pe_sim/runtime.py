@@ -305,7 +305,7 @@ class FakePIController:
         return {
             "status": "known",
             "name": "pe_sim.reference_pi_controller",
-            "version": "reference-pi-v2",
+            "version": "reference-pi-v3",
             "solver_settings": {
                 "arithmetic": "IEEE-754-binary64",
                 "state": state,
@@ -373,12 +373,22 @@ class FakePIController:
         if not math.isfinite(dt) or dt <= 0.0:
             dt = 1e-6
 
+        # Reference feedforward is a fixed offset added after the integral, so
+        # the integral's usable span is the actuator range *shifted* by it.
+        # Clamping the integral to the raw actuator range instead would let an
+        # oversized feedforward pin the command: with ``kff_v*vref = 0.4`` and
+        # limits ``[0, 1]`` the integral could never go below 0, so the command
+        # could never go below 0.4 even when the plant needs less -- the loop
+        # would sit at the wrong operating point with the integral saturated.
+        feedforward = self.kff_v * reference if self.kff_v else 0.0
         integral_candidate = self._integral + self.ki * error * dt if self.ki else 0.0
-        if self.output_min is not None and self.anti_windup:
-            # Integral clamping keeps the stored state inside the actuator
-            # range instead of accumulating an unusable windup term.
+        if self.ki and self.output_min is not None and self.anti_windup:
+            # Integral clamping keeps the stored state inside the range the
+            # accumulator can still act over, instead of accumulating an
+            # unusable windup term.
             integral_candidate = min(
-                max(integral_candidate, self.output_min), self.output_max
+                max(integral_candidate, self.output_min - feedforward),
+                self.output_max - feedforward,
             )
         output = self.kp * error + integral_candidate
 
@@ -397,8 +407,8 @@ class FakePIController:
                 self._filtered_derivative = raw_derivative
             self._previous_error = error
             output += self.kd * self._filtered_derivative
-        if self.kff_v:
-            output += self.kff_v * reference
+        if feedforward:
+            output += feedforward
         if self.output_min is not None:
             output = min(max(output, self.output_min), self.output_max)
 

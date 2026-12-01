@@ -92,6 +92,63 @@ def test_feedforward_shifts_the_output_by_the_reference():
     assert request.value == pytest.approx(1.0)
 
 
+def test_the_integral_can_oppose_a_feedforward_that_is_too_large():
+    # The plant needs less duty than the feedforward asks for.  The integral is
+    # the only term that can walk the command down, so its clamp must be the
+    # actuator range *shifted* by the feedforward: clamped to [0, 1] instead it
+    # could never go negative and the command would stick at 0.4 forever.
+    controller = FakePIController(
+        kp=0.0, ki=200.0, kff_v=0.4, output_min=0.0, output_max=1.0
+    )
+    controller.reset(None, 0)
+
+    for step in range(10):
+        request = _observe(controller, measurement=1.2, vref=1.0, time_s=step * 0.1)
+
+    assert request.value == pytest.approx(0.0)
+    assert controller.snapshot()["integral"] == pytest.approx(-0.4)
+
+
+def test_the_integral_clamp_is_symmetric_above_the_feedforward():
+    controller = FakePIController(
+        kp=0.0, ki=200.0, kff_v=0.4, output_min=0.0, output_max=1.0
+    )
+    controller.reset(None, 0)
+
+    for step in range(10):
+        request = _observe(controller, measurement=0.5, vref=1.0, time_s=step * 0.1)
+
+    # Upper bound is 1 - 0.4; the command still reaches the actuator maximum.
+    assert request.value == pytest.approx(1.0)
+    assert controller.snapshot()["integral"] == pytest.approx(0.6)
+
+
+def test_without_feedforward_the_integral_clamps_to_the_actuator_range():
+    controller = FakePIController(
+        kp=0.0, ki=200.0, output_min=0.0, output_max=1.0
+    )
+    controller.reset(None, 0)
+
+    for step in range(10):
+        request = _observe(controller, measurement=1.2, vref=1.0, time_s=step * 0.1)
+
+    assert request.value == pytest.approx(0.0)
+    assert controller.snapshot()["integral"] == pytest.approx(0.0)
+
+
+def test_a_zero_integral_gain_leaves_the_feedforward_pure():
+    controller = FakePIController(
+        kp=0.0, ki=0.0, kff_v=0.4, output_min=0.0, output_max=1.0
+    )
+    controller.reset(None, 0)
+
+    request = _observe(controller, measurement=1.2, vref=1.0, time_s=0.0)
+
+    # No accumulator, so there is nothing to clamp and nothing to store.
+    assert request.value == pytest.approx(0.4)
+    assert controller.snapshot()["integral"] == 0.0
+
+
 def test_snapshot_restore_preserves_the_derivative_state():
     controller = FakePIController(kp=0.1, kd=0.5, kd_filter_tau_s=1e-3)
     controller.reset(None, 0)

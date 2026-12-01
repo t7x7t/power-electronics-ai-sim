@@ -61,6 +61,12 @@ existing configurations keep their behavior.
 
 - The derivative acts on the measured error and is optionally low-pass filtered
   with `kd_filter_tau_s`, using `alpha = dt / (tau + dt)`.
+- With `anti_windup` enabled and paired output limits, the integral is clamped
+  to `[output_min - kff_v*vref, output_max - kff_v*vref]`. `kff_v*vref` is a
+  fixed offset added *after* the integral, so the integral's usable span is the
+  actuator range shifted by it; clamping to the raw actuator range instead lets
+  an oversized feedforward pin the command, because the integral can never go
+  negative to compensate and the loop stays at the wrong operating point.
 - A zero gain disables its term **and** removes it from the recorded identity,
   so a `pi` configuration stays numerically and identity-compatible with 0.5.2.
 - Derivative state (`previous_error`, `filtered_derivative`) participates in
