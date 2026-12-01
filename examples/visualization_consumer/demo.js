@@ -75,6 +75,13 @@ function gloss(kind, token) {
   return text ? `${text}（${token}）` : String(token);
 }
 
+/* 只要中文名，不要括号里的原词；用于还要在同一个括号里追加别的说明的地方，
+   免得出现“中文（token）（另一条说明）”这种双括号。 */
+function glossText(kind, token) {
+  const table = VOCAB[kind] || {};
+  return Object.prototype.hasOwnProperty.call(table, token) ? table[token] : String(token);
+}
+
 /* 记录时间逐字取自 catalog.created_at（UTC，形如 2026-10-30T06:09:24Z）。
    刻意不做时区换算：本文件禁止任何 Date 构造，而且本地时区换算会把“记录的事实”
    变成“渲染时的推断”。完整 ISO 串留在 title 里。 */
@@ -679,8 +686,11 @@ function changePanel(result) {
     claim: (side) => {
       const claim = side.claim && typeof side.claim === "object" ? side.claim : {};
       const narrowed = Array.isArray(claim.narrowed_by) ? claim.narrowed_by.length : 0;
-      const conclusion = gloss("claim", claim.conclusion);
-      return narrowed ? `${conclusion}（限制 ${narrowed} 条）` : conclusion;
+      const token = claim.conclusion;
+      if (token === null || token === undefined || token === "") return "—";
+      return narrowed
+        ? `${glossText("claim", token)}（${token}，限制 ${narrowed} 条）`
+        : gloss("claim", token);
     },
     evidence: (side) => gloss("evidence", side.evidence && typeof side.evidence === "object" ? side.evidence.level : null),
     qualification: (side) => gloss("qualification", side.qualification && typeof side.qualification === "object" ? side.qualification.level : null),
