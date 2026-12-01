@@ -6,8 +6,8 @@
       "builtin_controllers.py",
       "controller_registry.py"
     ],
-    "implementation_sha256": "c61d40dc2ef909fbc52312dc8c833a3b35c23224692b7344b7727fc2175b8006",
-    "recorded_at": "2026-11-30",
+    "implementation_sha256": "46abd44a7e679f75b7e9e8c726464a74dceb0845da82a5d6b106b2e5d7a49def",
+    "recorded_at": "2026-12-01",
     "recorded_by": "automated baseline, not a review",
     "review": {
       "reviewed": false,

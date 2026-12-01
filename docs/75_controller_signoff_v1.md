@@ -121,15 +121,17 @@ Type III、Biquad 的算术）、`builtin_controllers.py`（注册与配置键�
 2. Tustin 映射的零点/极点展开与 `a0` 归一化，是否与 `docs/adr/0007` 给出的
    Type II / Type III 传递函数一致？
 3. 输出饱和时，延迟线里存的是**施加的（限幅后）值**而不是请求值吗？
-4. 快照恢复是否只接受同一控制律的状态，跨律恢复是否被拒绝？
+4. 快照恢复是否只接受同一控制律的状态？注意有**两个**恢复入口：`snapshot()` 配
+   `restore()`，以及协议里的 `reset(state)`。两者的判据必须一致，否则宽松的那个
+   会静默接受另一条律的历史，缺失键还会被当成 0。
 5. 注册表是否在构造控制器之前就拒绝未知 id 与未知配置键（fail closed）？
 
 **证据**（不需要重新推导，但要确认它们仍然通过）：
 
 | 依据 | 位置 | 提供什么 |
 | --- | --- | --- |
-| `controller-registry-v1` | `tests/test_controller_registry.py` | Type II/III 系数对照独立 Tustin 映射；Biquad 对照独立差分方程十步；低于 Nyquist 的数字增益跟随连续设计；饱和后恢复；快照往返十个输出一致；跨律恢复被拒；CLI 运行并记录系数 |
-| `controller-wiring-v1` | `tests/test_pi_controller.py`、`tests/test_pid_controller.py` | `pi`/`pid` 的积分累积、限幅抗饱和与键集（**只覆盖算术之外的接线与配置面**） |
+| `controller-registry-v1` | `tests/test_controller_registry.py` | **两条互不共享代数的离散化路线**互相印证 Type II/III（一条按角频率分解，一条先展开 s 多项式再代入）；Biquad 对照手写差分方程十步；低于 Nyquist 的数字增益跟随连续设计；饱和期间延迟线存施加值；快照往返十个输出一致；`restore` 与 `reset` 各自拒绝异律、异限幅、异测量量的快照 |
+| `controller-wiring-v1` | `tests/test_pi_controller.py`、`tests/test_pid_controller.py` | `pi`/`pid` 的**算术**（积分累积到 10/20、抗饱和钳位到限幅、微分项）与键集。注意：这些断言覆盖的是 `runtime.FakePIController`，不在本摘要范围内 |
 | `adr-0007-controller-registry` | `docs/adr/0007-controller-registry-and-compensators.md` | 设计决定：注册而非枚举、一个显式差分方程、系数写入身份 |
 
 ## 6. 如何记录
@@ -176,6 +178,16 @@ pe-sim controller-baseline [--json]
 - **不分控制器。** 摘要是模块级的：改了 `type3` 会让三个补偿器一起漂移。按 id 分别
   报会声称一种这个边界并不具备的精度。
 - **不覆盖 `pi`/`pid` 的算术**（§3）。
+- **不覆盖 Runner 的第二道限幅。** "延迟线存的是施加值"只对补偿器**自己的**
+  `output_min`/`output_max` 成立；`runtime.py` 还会用安全策略再投影一次
+  （`safety.py` 的 `project`），那一次不回写延迟线。若两者边界不同，延迟线里仍可能
+  留下一个 plant 从未执行过的值。这段耦合在摘要之外，修改它要动冻结的 `runtime.py`。
+- **不覆盖包装器与整段运行路由。** `protection.py` 的控制器包装器在故障态会整体替换
+  指令，但它当前没有被 CLI / Runner 接线；`whole_run_route` 那类运行根本不驱动内置
+  控制器。
+- **不覆盖"校验发生在什么时候"。** `spec_validation` 在控制器注册表为空时跳过控制器
+  词表检查，而 `run` 路径只装载内置**装置**：全新进程里未知 `controller_id` 是在构造
+  装置之后、构造控制器时被拒的。整体仍 fail closed，但拒绝点比文档描述的要晚。
 
 ## 9. 交付记录（2026-12-01）
 
@@ -188,7 +200,7 @@ pe-sim controller-baseline [--json]
 | pin 迁移到嵌套 `review` 形状 | 已交付（仍为 `reviewed: false`） |
 | **人工签收** | **未完成**：`reviewed` 仍是 `false`，`missing_for_signoff` 列出六个待填字段 |
 
-当前基线摘要：`c61d40dc2ef909fbc52312dc8c833a3b35c23224692b7344b7727fc2175b8006`。
+当前基线摘要：`46abd44a7e679f75b7e9e8c726464a74dceb0845da82a5d6b106b2e5d7a49def`。
 
 **关于"未完成"的决定**（2026-12-01）：签收需要一个人读过 §5 的三个文件并为其算术负责。
 执行本轮工作的不是那个人，所以**没有**把 `reviewed` 改成 `true`。把 `reviewed: true`
@@ -203,6 +215,46 @@ pe-sim controller-baseline [--json]
 3. 签完之后 `controller-baseline` 会直接显示 `reviewed`，无需再改代码。
 
 所有者补齐 `review` 的六个字段（其中 `reviewed` 由 `false` 改为 `true`）即可关闭此项。
+
+### 9.1 独立审计记录（2026-12-01）
+
+所有者要求"先由独立子智能体核验 §5 的问题，无问题才认可签收"。派出两名互不通信的
+只读审计员（A：算术；B：注册表与摘要边界），结论**不是**"无问题"。以下是逐条处理。
+
+| # | 审计发现 | 处理 |
+| --- | --- | --- |
+| 1 | `reset(state)` 完全不校验系数：把 A 律的 `snapshot()` 交给 B 律的 `reset()` 会被静默接受，缺失键还按 0 补齐 | **已修**：`_require_same_law` 由 `restore` 与 `reset` 共用；`reset` 只拒绝"声明了自己律"的状态（完整快照），`reset_serialized_state` 的 `x1..yN` 载荷仍接受 |
+| 2 | `restore` 只比 `b`/`a`，不比 `limits` / `measurement_key`：同系数但不同限幅或不同测量量的快照会被接受 | **已修**：快照声明的限幅与测量键一并比较 |
+| 3 | 原"饱和后恢复"测试断言的终值恰好等于 `output_min`，仍在下钳位，未证明回到线性区 | **已补**：新增测试让恢复值落在 `(output_min, output_max)` 内部 |
+| 4 | `test_type2_coefficients_match_an_independent_tustin_mapping` 与生产代码是同一套代数的逐行复制，不是独立推导 | **已补**：新增"先展开 `s` 多项式再代入"的路线，与角频率分解法不共享任何中间量；Type II / Type III 各一条 |
+| 5 | `pi`/`pid` 的测试**包含算术断言**（积分累积、抗饱和、微分），本文件原写"只覆盖接线"是错的 | **已改**：§5 已改正，并注明这些断言在摘要范围之外 |
+| 6 | Runner 的安全投影是第二道限幅，不回写延迟线 | **不改代码**（在冻结面）；写入 §8 边界 |
+| 7 | `protection.py` 包装器可整体替换指令，未接线；`whole_run_route` 不驱动内置控制器 | 写入 §8 边界 |
+| 8 | `spec_validation` 在控制器注册表为空时跳过词表检查，`run` 路径只装载装置 | 写入 §8 边界（仍 fail closed，拒绝点靠后） |
+
+修复序号 1、2 改变了 `controllers.py`，因此**基线摘要已被重算**：
+`46abd44a7e679f75b7e9e8c726464a74dceb0845da82a5d6b106b2e5d7a49def`
+（旧值 `c61d40dc…`、`02ce36ed…` 均作废）。这也演示了 §1 的机制：改代码 → 摘要变 →
+若曾有签名，状态会立刻变成 `review_stale`，批准不会被继承。
+
+### 9.2 第三轮审计（同日）与随之的补强
+
+第二轮修复被复核时发现：`reset` 把“**没有**系数”当成“没有声明律”，于是删掉
+`coefficients` 一个键就能把同一个洞重新打开；`limits` / `measurement_key` 缺键同样
+跳过比较；畸形的 `history` 会静默降级为全零（损坏的检查点被当成冷启动）。
+审计员给出的签收前提是“补齐三处防御 + 一条 JSON 磁盘往返测试”，已全部落实：
+
+| # | 补强 | 位置 |
+| --- | --- | --- |
+| 1 | `_SNAPSHOT_KEYS` 定义“什么算快照”；只要出现任一快照键，就必须**四个键齐全**，否则报 `missing snapshot field(s)` | `controllers.py` 的 `_require_same_law` |
+| 2 | `limits` 必须是对象且逐值相等；`measurement_key` 必须存在且相等 | 同上 |
+| 3 | `history` 存在但不是对象 → 报错，不再降级为零 | `_load_history` |
+| 4 | `snapshot()` → `json.dumps` → `json.loads` → `restore()` 后继续三步，输出与未中断者逐字段一致 | `test_a_snapshot_survives_a_json_round_trip_before_it_is_restored` |
+| 5 | 新增负向测试：删 `coefficients`、删 `limits`、畸形 `history` 均被拒 | 同上文件 |
+
+仍未闭合、但已经明确写入 §8 的：Runner 的第二道限幅不回写延迟线（在冻结面）、
+`pi`/`pid` 算术不在摘要内、包装器未接线、整段运行路由不驱动内置控制器、控制器词表
+校验点靠后。这些都不是本次签收能覆盖的，也不应被记为已解决。
 
 ## 10. formal 门禁评估（结论：暂不实施）
 

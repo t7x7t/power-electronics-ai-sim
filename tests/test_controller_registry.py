@@ -414,3 +414,287 @@ def test_cli_runs_a_type2_controller_and_records_its_coefficients(
     assert configuration["pole_hz"] == pytest.approx(2000.0)
     assert len(configuration["coefficients"]["b"]) == 3
     assert len(configuration["coefficients"]["a"]) == 2
+
+
+# ---------------------------------------------------------------------------
+# A discretisation that shares no algebra with the implementation
+# ---------------------------------------------------------------------------
+
+
+def _expand_through_tustin(polynomial, degree: int, k: float) -> list[float]:
+    """Map an ``s``-polynomial to ``z^-1``, ascending, without factoring it.
+
+    ``s^i = k^i (1-z^-1)^i (1+z^-1)^(degree-i)``, expanded with binomials.  The
+    production code instead factors the transfer function into corner
+    frequencies and builds ``1 +/- k/w`` pairs; the two routes share no helper
+    and no intermediate value, so an error in the factorisation cannot cancel
+    out on both sides.
+    """
+
+    terms = [0.0] * (degree + 1)
+    for power, coefficient in enumerate(polynomial):
+        if coefficient == 0.0:
+            continue
+        remaining = degree - power
+        for left in range(power + 1):
+            left_weight = math.comb(power, left) * (-1) ** left
+            for right in range(remaining + 1):
+                terms[left + right] += (
+                    coefficient
+                    * k**power
+                    * left_weight
+                    * math.comb(remaining, right)
+                )
+    return terms
+
+
+def _tustin_from_s_polynomials(numerator, denominator, period_s):
+    """Return ``(b, a)`` for ``N(s)/D(s)`` by expanding in ``s`` first."""
+
+    k = 2.0 / period_s
+    degree = max(len(numerator), len(denominator)) - 1
+    b_terms = _expand_through_tustin(numerator, degree, k)
+    a_terms = _expand_through_tustin(denominator, degree, k)
+    a0 = a_terms[0]
+    return [value / a0 for value in b_terms], [value / a0 for value in a_terms[1:]]
+
+
+def test_type2_coefficients_match_a_discretisation_that_shares_no_algebra():
+    period_s = 1e-4
+    gain, zero_hz, pole_hz = 2.0, 200.0, 2000.0
+    zero_rad = 2.0 * math.pi * zero_hz
+    pole_rad = 2.0 * math.pi * pole_hz
+
+    # G(s) = K (1 + s/wz) / (s (1 + s/wp)) = (K + (K/wz) s) / (s + s^2/wp)
+    expected_b, expected_a = _tustin_from_s_polynomials(
+        [gain, gain / zero_rad], [0.0, 1.0, 1.0 / pole_rad], period_s
+    )
+    controller = Type2Controller.from_config(
+        {"gain": gain, "zero_hz": zero_hz, "pole_hz": pole_hz},
+        control_period_s=period_s,
+    )
+
+    assert controller.coefficients["b"] == pytest.approx(expected_b)
+    assert controller.coefficients["a"] == pytest.approx(expected_a)
+    # Structural checks that do not depend on any value: the Tustin map adds a
+    # zero at z = -1, and the 1/s in the design leaves a pole at z = 1.
+    assert expected_b[0] - expected_b[1] + expected_b[2] == pytest.approx(0.0, abs=1e-12)
+    assert 1.0 + sum(expected_a) == pytest.approx(0.0, abs=1e-12)
+
+
+def test_type3_coefficients_match_a_discretisation_that_shares_no_algebra():
+    period_s = 1e-4
+    gain = 2.0
+    zero1_rad = 2.0 * math.pi * 200.0
+    zero2_rad = 2.0 * math.pi * 500.0
+    pole1_rad = 2.0 * math.pi * 2000.0
+    pole2_rad = 2.0 * math.pi * 8000.0
+
+    numerator = [
+        gain,
+        gain * (1.0 / zero1_rad + 1.0 / zero2_rad),
+        gain / (zero1_rad * zero2_rad),
+    ]
+    denominator = [
+        0.0,
+        1.0,
+        1.0 / pole1_rad + 1.0 / pole2_rad,
+        1.0 / (pole1_rad * pole2_rad),
+    ]
+    expected_b, expected_a = _tustin_from_s_polynomials(numerator, denominator, period_s)
+
+    controller = Type3Controller.from_config(
+        {
+            "gain": gain,
+            "zero1_hz": 200.0,
+            "zero2_hz": 500.0,
+            "pole1_hz": 2000.0,
+            "pole2_hz": 8000.0,
+        },
+        control_period_s=period_s,
+    )
+
+    assert controller.coefficients["b"] == pytest.approx(expected_b)
+    assert controller.coefficients["a"] == pytest.approx(expected_a)
+
+
+# ---------------------------------------------------------------------------
+# "The same law" covers more than b and a, on both restore entry points
+# ---------------------------------------------------------------------------
+
+
+def test_reset_refuses_a_snapshot_taken_under_a_different_law():
+    """``reset`` is a second restore entry point and must answer the same.
+
+    A lenient ``reset`` silently accepts another compensator's history, and its
+    missing keys become zeros; two entry points that disagree about "the same
+    law" are worse than one.
+    """
+
+    original = Type2Controller.from_config(
+        {"gain": 2.0, "zero_hz": 200.0, "pole_hz": 2000.0}, control_period_s=1e-4
+    )
+    checkpoint = original.snapshot()
+    different = Type2Controller.from_config(
+        {"gain": 4.0, "zero_hz": 200.0, "pole_hz": 2000.0}, control_period_s=1e-4
+    )
+
+    with pytest.raises(ValueError, match="coefficients do not match this controller"):
+        different.reset(checkpoint, 0)
+
+
+def test_reset_refuses_a_snapshot_whose_coefficients_were_removed():
+    """Deleting the field that identifies the law must not make it acceptable.
+
+    "No coefficients" is the easiest way to smuggle another controller's history
+    in: the law is unknown, so nothing can be compared, and the missing keys
+    would become zeros.
+    """
+
+    original = Type2Controller.from_config(
+        {"gain": 2.0, "zero_hz": 200.0, "pole_hz": 2000.0}, control_period_s=1e-4
+    )
+    checkpoint = original.snapshot()
+    del checkpoint["coefficients"]
+    different = Type2Controller.from_config(
+        {"gain": 4.0, "zero_hz": 200.0, "pole_hz": 2000.0}, control_period_s=1e-4
+    )
+
+    with pytest.raises(ValueError, match="missing snapshot field"):
+        different.reset(checkpoint, 0)
+
+
+def test_reset_still_accepts_a_state_update_that_declares_no_law():
+    """The ``reset_serialized_state`` payload carries no coefficients."""
+
+    controller = Type2Controller.from_config(
+        {"gain": 2.0, "zero_hz": 200.0, "pole_hz": 2000.0}, control_period_s=1e-4
+    )
+
+    restored = controller.reset({"x1": 0.5, "x2": 0.0, "y1": 0.25, "y2": 0.0}, 0)
+
+    assert restored["y1"] == pytest.approx(0.25)
+
+
+def test_restore_refuses_a_snapshot_taken_under_a_different_output_limit():
+    parameters = {
+        "gain": 2.0,
+        "zero_hz": 200.0,
+        "pole_hz": 2000.0,
+        "output_min": 0.0,
+        "output_max": 1.0,
+    }
+    checkpoint = Type2Controller.from_config(parameters, control_period_s=1e-4).snapshot()
+    wider = Type2Controller.from_config(
+        {**parameters, "output_max": 5.0}, control_period_s=1e-4
+    )
+
+    with pytest.raises(ValueError, match="limits do not match this controller"):
+        wider.restore(checkpoint)
+
+
+def test_restore_refuses_a_snapshot_taken_on_a_different_measurement():
+    parameters = {"gain": 2.0, "zero_hz": 200.0, "pole_hz": 2000.0}
+    checkpoint = Type2Controller.from_config(
+        {**parameters, "measurement_key": "vout"}, control_period_s=1e-4
+    ).snapshot()
+    other = Type2Controller.from_config(
+        {**parameters, "measurement_key": "iL"}, control_period_s=1e-4
+    )
+
+    with pytest.raises(ValueError, match="measurement_key does not match this controller"):
+        other.restore(checkpoint)
+
+
+def test_restore_refuses_a_snapshot_that_drops_the_limits():
+    """A damaged snapshot is refused, not partially applied."""
+
+    parameters = {
+        "gain": 2.0,
+        "zero_hz": 200.0,
+        "pole_hz": 2000.0,
+        "output_min": 0.0,
+        "output_max": 1.0,
+    }
+    controller = Type2Controller.from_config(parameters, control_period_s=1e-4)
+    checkpoint = controller.snapshot()
+    del checkpoint["limits"]
+
+    with pytest.raises(ValueError, match="missing snapshot field"):
+        controller.restore(checkpoint)
+
+
+def test_a_malformed_history_is_refused_instead_of_becoming_zeros():
+    """A damaged checkpoint must not resume as a cold start."""
+
+    controller = Type2Controller.from_config(
+        {"gain": 2.0, "zero_hz": 200.0, "pole_hz": 2000.0}, control_period_s=1e-4
+    )
+    checkpoint = controller.snapshot()
+    checkpoint["history"] = "not a mapping"
+
+    with pytest.raises(ValueError, match="history must be an object"):
+        controller.restore(checkpoint)
+
+
+def test_a_snapshot_survives_a_json_round_trip_before_it_is_restored():
+    """The checkpoint reaches the resume path through JSON on disk.
+
+    ``restore`` compares coefficients exactly, so a serialisation that loses
+    precision would turn every resume into a misleading "coefficients do not
+    match" failure.  This is the only test that exercises the real round trip.
+    """
+
+    parameters = {
+        "gain": 2.0,
+        "zero_hz": 200.0,
+        "pole_hz": 2000.0,
+        "output_min": 0.0,
+        "output_max": 1.0,
+    }
+    original = Type2Controller.from_config(parameters, control_period_s=1e-4)
+    for index, value in enumerate([0.0, 0.2, 0.4, 0.6, 0.8]):
+        _observe(original, measurement=value, vref=1.0, time_s=index * 1e-4)
+    checkpoint = json.loads(json.dumps(original.snapshot(), sort_keys=True))
+
+    resumed = Type2Controller.from_config(parameters, control_period_s=1e-4)
+    resumed.restore(checkpoint)
+
+    for step, value in enumerate([0.9, 1.0, 1.1], start=5):
+        expected = _observe(original, measurement=value, vref=1.0, time_s=step * 1e-4)
+        actual = _observe(resumed, measurement=value, vref=1.0, time_s=step * 1e-4)
+        assert actual.value == pytest.approx(expected.value)
+        assert actual.state_update == pytest.approx(expected.state_update)
+
+
+def test_leaving_saturation_returns_the_compensator_to_its_linear_law():
+    """The existing recovery test stops at ``output_min``, which is still a clamp.
+
+    The difference equation subtracts ``a1 * y[n-1]``, so ``a1 = -0.5`` makes the
+    previous applied value decay towards zero.  With ``b0 = 10`` the raw request
+    is 10 while the error is 1, so the delay line holds the clamped 1.0; dropping
+    the error to zero gives ``0 - (-0.5) * 1.0 = 0.5``, strictly inside the
+    limits and produced by the difference equation rather than by the clamp.
+    """
+
+    controller = BiquadController.from_config(
+        {
+            "b0": 10.0,
+            "b1": 0.0,
+            "b2": 0.0,
+            "a1": -0.5,
+            "a2": 0.0,
+            "output_min": 0.0,
+            "output_max": 1.0,
+        },
+        control_period_s=1e-3,
+    )
+    for step in range(5):
+        saturated = _observe(controller, measurement=0.0, vref=1.0, time_s=step * 1e-3)
+        assert saturated.value == pytest.approx(1.0)
+
+    recovered = _observe(controller, measurement=1.0, vref=1.0, time_s=5e-3)
+
+    assert recovered.value == pytest.approx(0.5)
+    assert 0.0 < recovered.value < 1.0
+    assert recovered.state_update["y1"] == pytest.approx(0.5)

@@ -48,6 +48,12 @@ BIQUAD_CONFIG_KEYS = frozenset(
     {"b0", "b1", "b2", "a1", "a2", "output_min", "output_max", "measurement_key"}
 )
 
+#: Keys only a full :meth:`DiscreteCompensator.snapshot` carries.  Their presence
+#: is what tells a snapshot apart from a ``state_update`` payload (``x1``..
+#: ``yN``), and that distinction is the only reason a restore entry point can be
+#: lenient at all.  ``name`` is deliberately absent: it is a label, not a law.
+_SNAPSHOT_KEYS = frozenset({"coefficients", "history", "limits", "measurement_key"})
+
 
 def _finite_number(value: Any, *, field: str) -> float:
     """Return ``value`` as a finite float or raise ``ValueError``."""
@@ -238,10 +244,19 @@ class DiscreteCompensator:
     def reset(
         self, controller_state: Mapping[str, Any] | None, seed: int
     ) -> Mapping[str, Any]:
-        """Restore a serialized state, using zero for every missing key."""
+        """Restore a serialized state, using zero for every missing key.
+
+        A state that declares its own law (that is, a full :meth:`snapshot`)
+        must match this controller.  ``reset`` is a second restore entry point,
+        and two entry points that disagree about what "the same law" means are
+        worse than one: the lenient one silently accepts another compensator's
+        history and its missing keys become zeros.
+        """
 
         del seed
-        self._load_history(dict(controller_state or {}))
+        state = dict(controller_state or {})
+        self._require_same_law(state, source="serialized state")
+        self._load_history(state)
         return self._state_update(self._y_history[0])
 
     def snapshot(self) -> dict[str, Any]:
@@ -256,20 +271,63 @@ class DiscreteCompensator:
         }
 
     def restore(self, snapshot: Mapping[str, Any]) -> Mapping[str, Any]:
-        """Restore a snapshot, refusing one produced by a different law."""
+        """Restore a snapshot, refusing one produced by a different law.
+
+        "Same law" covers more than ``b``/``a``: a snapshot taken under a
+        different output limit or a different measurement has a history that
+        this controller would not have produced, even when the coefficients
+        match.  A snapshot must declare its coefficients, history, limits and
+        measurement key, and each of them is compared.
+        """
 
         state = dict(snapshot or {})
+        if not isinstance(state.get("coefficients"), Mapping):
+            raise ValueError("compensator snapshot must declare coefficients")
+        self._require_same_law(state, source="snapshot")
+        self._load_history(state)
+        return self._state_update(self._y_history[0])
+
+    def _require_same_law(self, state: Mapping[str, Any], *, source: str) -> None:
+        """Reject a state that is not a snapshot of this exact controller.
+
+        Two shapes arrive here.  A ``state_update`` payload carries only
+        ``x1``..``yN`` and is accepted as-is: it carries no law to compare, and
+        the Runner has already matched the component identity before handing it
+        over.  Anything carrying a snapshot key must be a **complete** snapshot.
+        A damaged one is refused rather than partially applied, because a
+        missing field and a different field would otherwise both become zeros,
+        and "no coefficients" would be the easiest way to smuggle another
+        controller's history in.
+        """
+
+        if not _SNAPSHOT_KEYS.intersection(state):
+            return
+        missing = sorted(_SNAPSHOT_KEYS - set(state))
+        if missing:
+            raise ValueError(
+                f"compensator {source} is missing snapshot field(s): {missing}"
+            )
         coefficients = state.get("coefficients")
         if not isinstance(coefficients, Mapping):
-            raise ValueError("compensator snapshot must declare coefficients")
+            raise ValueError(f"compensator {source} coefficients must be an object")
         stored_b = list(coefficients.get("b", ()))
         stored_a = list(coefficients.get("a", ()))
         if stored_b != list(self.numerator) or stored_a != list(self.denominator):
             raise ValueError(
-                "compensator snapshot coefficients do not match this controller"
+                f"compensator {source} coefficients do not match this controller"
             )
-        self._load_history(state)
-        return self._state_update(self._y_history[0])
+        limits = state.get("limits")
+        if not isinstance(limits, Mapping):
+            raise ValueError(f"compensator {source} limits must be an object")
+        stored_limits = (limits.get("output_min"), limits.get("output_max"))
+        if stored_limits != (self.output_min, self.output_max):
+            raise ValueError(
+                f"compensator {source} limits do not match this controller"
+            )
+        if state.get("measurement_key") != self.measurement_key:
+            raise ValueError(
+                f"compensator {source} measurement_key does not match this controller"
+            )
 
     def _state_update(self, output: float) -> dict[str, Any]:
         update: dict[str, Any] = {
@@ -285,6 +343,12 @@ class DiscreteCompensator:
         """Load history from a snapshot shape or a ``state_update`` shape."""
 
         history = state.get("history")
+        if history is not None and not isinstance(history, Mapping):
+            # A malformed history used to fall through to the ``x1``..``yN``
+            # branch and silently become zeros: a damaged checkpoint resumed as
+            # a cold start, which is the failure this whole check exists to
+            # prevent.
+            raise ValueError("compensator history must be an object")
         if isinstance(history, Mapping):
             x_values = list(history.get("x", ()))
             y_values = list(history.get("y", ()))
