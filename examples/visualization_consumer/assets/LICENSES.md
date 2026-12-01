@@ -22,7 +22,7 @@
 
 | File | Owner | License | SHA-256 |
 | --- | --- | --- | --- |
-| icons.svg | this repository | MIT (repo licence) | 8882cb77f0f52c8814b4071ef4cdbb691bd5ea19ed8281406f8c3352be41fa64 |
-| theme.css | this repository | MIT (repo licence) | 81174bccb16f0261e4297f632bb027086526ae6a92fb1405d19c97e8a4688a07 |
+| icons.svg | this repository | MIT (repo licence) | 32fad6e50e1c036b7af4d35fe6c40d6b57fdd7995700a3f6affa3dbe80c03ab7 |
+| theme.css | this repository | MIT (repo licence) | 5039589c7a7aeb391f99102ed44c0792a4b0c89abefedd7a321ed0b7987909c1 |
 
-These two digests are pinned so that an accidental edit to either file becomes visible; any intentional change must update the matching SHA-256 in this file.
+These two digests are pinned so that an accidental edit to either file becomes visible; any intentional change must update the matching SHA-256 in this file. The pin covers the **exact bytes**, so `.gitattributes` declares `examples/visualization_consumer/assets/** -text`: without it, a Windows checkout with `core.autocrlf=true` rewrites the line endings and the pin stops matching on that machine only.

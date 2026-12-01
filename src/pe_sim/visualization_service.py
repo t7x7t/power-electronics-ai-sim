@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from .change_set import CHANGE_SET_SCHEMA, ChangeSetError, build_change_set
 from .claim import CLAIM_SCHEMA
+from .inspection import inspect_run
 from .outputs import OUTPUT_SCHEMA_VERSION
 from .parameter_view import PARAMETER_VIEW_SCHEMA, ParameterViewError, build_parameter_view
 from .review import REVIEW_SCHEMA, ReviewError, build_run_review, render_markdown, render_text
@@ -77,6 +78,9 @@ def _pair_projection(summary: Mapping[str, Any]) -> dict[str, Any]:
     acceptance = summary.get("acceptance")
     acceptance_map = acceptance if isinstance(acceptance, Mapping) else {}
     counts = acceptance_map.get("counts")
+    package = summary.get("package")
+    package_map = package if isinstance(package, Mapping) else {}
+    problems = package_map.get("problems")
     return {
         "run_id": _pair_text(summary.get("run_id")),
         "status": _pair_text(summary.get("status")),
@@ -91,6 +95,13 @@ def _pair_projection(summary: Mapping[str, Any]) -> dict[str, Any]:
             "counts": dict(counts) if isinstance(counts, Mapping) else None,
         },
         "acceptance_reason": _pair_text(summary.get("acceptance_reason")),
+        # Integrity travels with the conclusion so a reader can see when a
+        # side is no longer the package it claims to be -- relevant for the
+        # best-effort ``from`` side, which may have been tampered with since.
+        "package": {
+            "integrity": _pair_text(package_map.get("integrity")),
+            "problems": list(problems) if isinstance(problems, list) else [],
+        },
     }
 
 
@@ -110,6 +121,36 @@ def _safe_run_dir(root: Path, run_id: str) -> Path:
     if not candidate.is_dir() or candidate.is_symlink():
         raise _error(HTTPStatus.NOT_FOUND, "run_not_found", "published run was not found")
     return candidate
+
+
+def _verified_run_dir(root: Path, run_id: str) -> Path:
+    """Return a run directory only when the package verifies as published.
+
+    ``docs/26`` section 3.2 makes this the precondition of *every* served read:
+    a run is served only when its manifest and ``.run-state.json`` identify a
+    published run, its artifact index matches the directory, and both recorded
+    digests recompute.  ``build_run_summary`` deliberately describes whatever
+    it is handed -- ``tests/test_run_summary.py`` requires an invalid package
+    to stay describable -- so the gate belongs here, at the HTTP boundary,
+    rather than inside the readers, and it applies uniformly instead of only
+    on the routes whose reader happens to be strict.
+    """
+
+    directory = _safe_run_dir(root, run_id)
+    try:
+        inspection = inspect_run(directory)
+    except (OSError, ValueError) as exc:
+        raise _error(HTTPStatus.UNPROCESSABLE_ENTITY, "invalid_run", str(exc)) from exc
+    if inspection.status != "ok":
+        # The problems are the reader's own recorded reasons; reporting them
+        # verbatim keeps "why is this run not served" answerable.
+        reason = "; ".join(str(problem) for problem in inspection.problems)
+        raise _error(
+            HTTPStatus.UNPROCESSABLE_ENTITY,
+            "invalid_run",
+            reason or "run package did not verify as published",
+        )
+    return directory
 
 
 def _published_runs(root: Path) -> list[dict[str, Any]]:
@@ -290,11 +331,12 @@ def create_server(runs_root: str | Path, host: str = "127.0.0.1", port: int = 87
                 return
             if len(parts) == 5 and parts[:3] == ["", "v1", "runs"] and parts[4] == "summary":
                 # Reading surface: the documented run-summary envelope, built
-                # from an already published package.  A directory that is not
-                # a run package raises RunInspectionError (a ValueError), so
-                # do_GET maps it onto ``422 invalid_run``; nothing is written.
+                # from an already published package.  ``_verified_run_dir``
+                # answers ``422 invalid_run`` for anything that is not one, so
+                # a tampered or still-running package is never described as if
+                # it were a published record.  Nothing is written.
                 run_id = unquote(parts[3])
-                summary = build_run_summary(_safe_run_dir(root, run_id))
+                summary = build_run_summary(_verified_run_dir(root, run_id))
                 if summary.get("run_id") != run_id:
                     raise _error(HTTPStatus.NOT_FOUND, "run_not_found", "published run was not found")
                 self._send(HTTPStatus.OK, summary)
@@ -309,7 +351,7 @@ def create_server(runs_root: str | Path, host: str = "127.0.0.1", port: int = 87
                 # for "there is nothing to compare against".
                 run_id = unquote(parts[3])
                 try:
-                    change_set = build_change_set(_safe_run_dir(root, run_id))
+                    change_set = build_change_set(_verified_run_dir(root, run_id))
                 except ChangeSetError as exc:
                     raise _error(HTTPStatus.CONFLICT, "no_previous_run", str(exc)) from exc
                 if change_set["to"]["run_id"] != run_id:
@@ -323,9 +365,11 @@ def create_server(runs_root: str | Path, host: str = "127.0.0.1", port: int = 87
                 # ``422 invalid_run`` meaning; the ``from`` side is best-effort
                 # on purpose, because a previous package that has since become
                 # unreadable is a fact this view can state in ``from_reason``
-                # rather than a reason to fail the whole read.
+                # rather than a reason to fail the whole read.  Both sides pass
+                # the publication gate, so no conclusion is ever projected out
+                # of a package that does not verify.
                 run_id = unquote(parts[3])
-                run_dir = _safe_run_dir(root, run_id)
+                run_dir = _verified_run_dir(root, run_id)
                 try:
                     change_set = build_change_set(run_dir)
                 except ChangeSetError as exc:
@@ -341,7 +385,7 @@ def create_server(runs_root: str | Path, host: str = "127.0.0.1", port: int = 87
                 else:
                     try:
                         from_summary = build_run_summary(
-                            _safe_run_dir(root, from_run_id)
+                            _verified_run_dir(root, from_run_id)
                         )
                     except (OSError, ValueError, VisualizationServiceError) as exc:
                         from_reason = str(exc)

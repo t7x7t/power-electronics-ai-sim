@@ -457,6 +457,14 @@ def _default_spec_path(
 
     The package itself is never a candidate: an acceptance spec inside the run
     directory would change the package digest it is meant to describe.
+
+    ``experiment_id`` comes from the package's own manifest, so it is input,
+    not a trusted path component.  ``../`` or an absolute drive therefore must
+    not escape the ``specs`` directory: a manifest recording
+    ``"../../elsewhere/spec"`` would otherwise make the *default* lookup read
+    an acceptance spec from outside the runs root.  An explicit ``--spec``
+    path is a caller's own choice and stays unrestricted; only the derived
+    default is contained.
     """
 
     if experiment_id is None:
@@ -464,10 +472,17 @@ def _default_spec_path(
             "manifest records no experiment_id, so "
             "<run_dir>/../specs/<experiment_id>.json cannot be formed"
         )
-    return (
-        (directory.parent / _SPECS_DIRECTORY / f"{experiment_id}.json").resolve(),
-        None,
-    )
+    specs_root = directory.parent / _SPECS_DIRECTORY
+    try:
+        resolved_root = specs_root.resolve()
+        candidate = (specs_root / f"{experiment_id}.json").resolve()
+        candidate.relative_to(resolved_root)
+    except (OSError, ValueError):
+        return None, (
+            f"experiment_id {experiment_id!r} is not a safe path component, so "
+            "<run_dir>/../specs/<experiment_id>.json cannot be formed"
+        )
+    return candidate, None
 
 
 def _spec_sections(

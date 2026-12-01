@@ -41,7 +41,12 @@ from .sampling import assess_sampling, read_json_array, read_json_object
 SUMMARY_METRICS_SCHEMA = "pe-sim.summary-metrics.v1"
 
 #: Envelope version.  Only a change in the *meaning* of a key bumps it.
-SUMMARY_METRICS_SCHEMA_VERSION = 1
+#: Version 2: ``settling_time_s`` is now the time of the first sample after the
+#: *last* exit from the band.  Version 1 reported ``t_end - t[last_outside]``,
+#: which is how long the trace has been in band *at its end* -- the opposite
+#: quantity for an acceptance threshold, because it prefers the run that left
+#: the band most recently.
+SUMMARY_METRICS_SCHEMA_VERSION = 2
 
 #: The gate every result metric is published under.  ``"none"`` means the
 #: product is not evidence and nothing else in the pipeline is relaxed.
@@ -70,6 +75,12 @@ METRIC_UNIT_OF: Mapping[str, str] = {
 REFERENCE_FROM_SCHEDULE = "input_schedule_last_vref"
 REFERENCE_FROM_PLANT = "plant_config_default_vref"
 REFERENCE_NOT_RECORDED = "reference_not_recorded"
+
+#: Origin tokens for ``settling_time_s``.  A settling time is a duration, so it
+#: must say which instant it was counted from; assuming ``t = 0`` is wrong when
+#: the trace starts before the step.
+SETTLED_SINCE_TRACE_START = "trace_start"
+SETTLED_SINCE_SCHEDULE_STEP = "input_schedule_last_step"
 
 #: Stable reason tokens for an unmeasurable metric.
 NEVER_SETTLED = "never_settled"
@@ -155,6 +166,32 @@ def _reference(config: Mapping[str, Any]) -> dict[str, Any]:
     return {"vref_v": None, "source": None, "reason": REFERENCE_NOT_RECORDED}
 
 
+def _last_step_time(config: Mapping[str, Any], times: list[float]) -> float | None:
+    """Return the last recorded schedule instant inside the trace window.
+
+    ``input_schedule`` is the only place a step instant is recorded.  Only an
+    instant inside ``[times[0], times[-1]]`` can bound a sampled response, and
+    only the last of them is a candidate origin: an earlier step would measure
+    a later segment.  An absent, empty or out-of-window schedule yields
+    ``None``, and the settling time is then measured from the first sample.
+    """
+
+    schedule = config.get("input_schedule")
+    if not isinstance(schedule, list) or not schedule or not times:
+        return None
+    start, end = times[0], times[-1]
+    recorded = [
+        instant
+        for instant in (
+            _finite(entry.get("time_s"))
+            for entry in schedule
+            if isinstance(entry, Mapping)
+        )
+        if instant is not None and start <= instant <= end
+    ]
+    return max(recorded) if recorded else None
+
+
 # ---------------------------------------------------------------------------
 # The four formulas
 # ---------------------------------------------------------------------------
@@ -191,16 +228,31 @@ def _overshoot(
 
 
 def _settling_time(
-    times: list[float], values: list[float], vref: float | None, final: float | None
+    times: list[float],
+    values: list[float],
+    vref: float | None,
+    final: float | None,
+    step_time: float | None,
 ) -> dict[str, Any]:
-    """``t_end - t[last_outside]`` for the band around the chosen reference.
+    """The time at which the response enters the band and stays there.
 
-    The reference is the vref when recorded and the final value otherwise; the
-    choice is recorded as ``reference_used`` and the band as ``band``.  "In the
-    band" means ``|vout - reference| <= band * |reference|``.  A trace that
-    never leaves the band settles in ``0.0``; a trace that never enters it is
-    ``null`` with ``never_settled`` - never ``0.0``, which would read as
-    "settled immediately".
+    The value is the timestamp of the first sample after the **last** exit from
+    the band, measured from ``since_time_s``.  Naming the origin matters: a
+    settling time is a duration, so a reader must be able to tell which instant
+    it was counted from, and ``since`` records whether that was the first
+    recorded sample or the last recorded ``input_schedule`` instant.
+
+    "In the band" means ``|vout - reference| <= band * |reference|``, with the
+    vref as reference when recorded and the final value otherwise, recorded as
+    ``reference_used``.  A trace that is still outside the band at its last
+    sample never settled, so it is ``null`` with ``never_settled`` -- never a
+    small duration, because that would read as "settled very quickly" and would
+    make a ``settling_time_s <= X`` target *prefer* the worst run.  A trace that
+    never leaves the band is ``0.0``.
+
+    ``time_in_band_at_end_s`` is the other reading, kept because it is a real
+    recorded fact: how long the tail of the trace has been continuously in
+    band.  It is not a settling time and must not be used where one is meant.
     """
 
     if vref is not None:
@@ -215,26 +267,42 @@ def _settling_time(
         "reason": None,
         "band": DEFAULT_SETTLING_BAND,
         "reference_used": reference_used,
+        "since": None,
+        "since_time_s": None,
+        "time_in_band_at_end_s": None,
     }
     if reference is None or not times:
         entry["reason"] = NOT_RECORDED
         return entry
 
     tolerance = abs(DEFAULT_SETTLING_BAND * reference)
-    last_outside: float | None = None
-    entered = False
-    for time_s, value in zip(times, values):
-        if abs(value - reference) <= tolerance:
-            entered = True
-        else:
-            last_outside = time_s
+    last_outside: int | None = None
+    for index, value in enumerate(values):
+        if abs(value - reference) > tolerance:
+            last_outside = index
+
+    # The tail duration is recorded first: it is true whether or not the
+    # response ever settled.
+    entry["time_in_band_at_end_s"] = (
+        0.0 if last_outside is None else times[-1] - times[last_outside]
+    )
 
     if last_outside is None:
-        entry["value"] = 0.0
-    elif not entered:
+        # In band at every sample: settled from the beginning of the trace.
+        settled_at = times[0]
+    elif last_outside == len(values) - 1:
         entry["reason"] = NEVER_SETTLED
+        return entry
     else:
-        entry["value"] = times[-1] - last_outside
+        settled_at = times[last_outside + 1]
+
+    if step_time is not None and times[0] <= step_time <= settled_at:
+        origin, since = step_time, SETTLED_SINCE_SCHEDULE_STEP
+    else:
+        origin, since = times[0], SETTLED_SINCE_TRACE_START
+    entry["value"] = settled_at - origin
+    entry["since"] = since
+    entry["since_time_s"] = origin
     return entry
 
 
@@ -415,7 +483,9 @@ def build_summary_metrics(run_dir: str | Path) -> dict[str, Any]:
 
     metrics = {
         "overshoot_pct": _overshoot(values, vref, final),
-        "settling_time_s": _settling_time(times, values, vref, final),
+        "settling_time_s": _settling_time(
+            times, values, vref, final, _last_step_time(config, times)
+        ),
         "steady_state_error_v": _steady_state_error(vref, final),
         "ripple_pp_v": _ripple_pp(rows, sampling, manifest),
     }
@@ -457,7 +527,7 @@ def render_summary_metrics(document: Mapping[str, Any]) -> str:
         value = entry.get("value")
         details = [
             f"{name}={entry[name]}"
-            for name in ("basis", "band", "reference_used")
+            for name in ("basis", "band", "reference_used", "since", "since_time_s")
             if name in entry
         ]
         window = entry.get("window")
@@ -488,6 +558,8 @@ __all__ = [
     "EVIDENCE_GATE",
     "METRIC_KEYS",
     "METRIC_UNIT_OF",
+    "SETTLED_SINCE_SCHEDULE_STEP",
+    "SETTLED_SINCE_TRACE_START",
     "SUMMARY_METRICS_SCHEMA",
     "SUMMARY_METRICS_SCHEMA_VERSION",
     "build_summary_metrics",

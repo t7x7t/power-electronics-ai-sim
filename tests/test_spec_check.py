@@ -41,6 +41,7 @@ from pe_sim.spec_check import (
     check_acceptance,
     load_acceptance_spec,
     parse_acceptance_document,
+    render_acceptance_check,
 )
 
 
@@ -1283,6 +1284,21 @@ def test_every_target_passing_is_not_a_pass_when_the_kind_is_unanswerable(tmp_pa
     assert check["verdict"] == "unknown"
     assert check["reason"] == "analysis_type_not_answerable"
     assert check["analysis_match"]["reason"] == "requires_capability_analysis:ac"
+
+
+def test_the_human_rendering_never_calls_a_capped_check_all_pass(tmp_path):
+    run = _package(tmp_path)
+    check = check_acceptance(_spec_document(analysis={"kind": "C4"}), run)
+
+    text = render_acceptance_check(check)
+
+    # Every row passed, yet the document is ``unknown`` because the declared
+    # analysis type cannot be answered.  A bare "all 1 entries pass" line would
+    # report exactly the thing the cap exists to deny, so the rendering has to
+    # say both facts out loud.
+    assert text.splitlines()[0].startswith("unknown")
+    assert "all 1 entries pass" in text
+    assert "not pass" in text
 
 
 def test_a_failing_target_outranks_an_unanswerable_kind(tmp_path):

@@ -170,7 +170,13 @@ def test_both_sides_are_a_field_for_field_projection_of_the_run_summary(
             "qualification",
             "acceptance",
             "acceptance_reason",
+            # Integrity travels verbatim from the same summary, so a reader
+            # can see that a side is (or is not) the package it claims to be.
+            "package",
         }
+        package = summary["package"]
+        assert projected["package"]["integrity"] == package["integrity"] == "ok"
+        assert projected["package"]["problems"] == list(package["problems"]) == []
 
 
 def test_the_current_side_is_always_present_and_carries_no_reason(paired_service):

@@ -25,6 +25,7 @@ from threading import Thread
 
 import pytest
 
+from pe_sim.artifacts import artifact_index, manifest_digest, package_digest
 from pe_sim.change_set import CHANGE_SET_SCHEMA, build_change_set
 from pe_sim.visualization_service import create_server
 
@@ -55,7 +56,12 @@ def _write_run(
     created_at: str = "2026-01-01T00:00:00Z",
     inductance_h: float = 1e-4,
 ) -> Path:
-    """One minimal run directory holding exactly the two documents it reads."""
+    """One *published* run package carrying exactly the documents these checks need.
+
+    The route refuses anything that does not pass the publication gate
+    (``docs/26`` section 3.2), so a hand-written manifest is not enough: the
+    derived digests are computed here the same way the writers compute them.
+    """
 
     run = root / name
     run.mkdir(parents=True, exist_ok=True)
@@ -66,16 +72,36 @@ def _write_run(
         ),
         encoding="utf-8",
     )
-    (run / "manifest.json").write_text(
+    (run / "samples.json").write_text(
         json.dumps(
-            {
-                "run_id": run_id or name,
-                "experiment_id": experiment_id,
-                "created_at": created_at,
-            },
+            [
+                {"time_s": 0.0, "vout": 0.0},
+                {"time_s": 1e-3, "vout": 0.5},
+                {"time_s": 2e-3, "vout": 1.0},
+            ],
             sort_keys=True,
         ),
         encoding="utf-8",
+    )
+    recorded_run_id = run_id or name
+    (run / ".run-state.json").write_text(
+        json.dumps({"status": "PUBLISHED", "run_id": recorded_run_id}, sort_keys=True),
+        encoding="utf-8",
+    )
+    manifest: dict = {
+        "run_id": recorded_run_id,
+        "experiment_id": experiment_id,
+        "created_at": created_at,
+    }
+    manifest["artifacts"] = artifact_index(run)
+    manifest["manifest_sha256"] = manifest_digest(manifest)
+    manifest["package_sha256"] = package_digest(run, manifest)
+    manifest["hashes"] = {
+        "manifest_sha256": manifest["manifest_sha256"],
+        "package_sha256": manifest["package_sha256"],
+    }
+    (run / "manifest.json").write_text(
+        json.dumps(manifest, sort_keys=True), encoding="utf-8"
     )
     return run
 
@@ -185,17 +211,17 @@ def test_only_a_different_experiment_sibling_is_409_not_422(unpaired_service):
     assert "--previous" in payload["error"]["message"]
 
 
-def test_directory_that_is_not_a_run_package_is_409_with_the_reason(unpaired_service):
+def test_directory_that_is_not_a_run_package_is_422_not_500(unpaired_service):
     server, root = unpaired_service
     (root / "plain-dir").mkdir()
     (root / "plain-dir" / "notes.txt").write_text("not a package", encoding="utf-8")
     status, body = _raw(server, "GET", "/v1/runs/plain-dir/change-set")
     payload = _json(body)
-    # Every ``ChangeSetError`` is the "nothing to compare against" conflict,
-    # never the ``422 invalid_run`` the other routes use.
-    assert status == 409
-    assert payload["error"]["code"] == "no_previous_run"
-    assert "experiment_id" in payload["error"]["message"]
+    # The publication gate runs before pairing, so "this is not a package" is
+    # the same ``422 invalid_run`` every other run route answers.  ``409``
+    # stays reserved for "it is a package, but there is nothing to compare".
+    assert status == 422
+    assert payload["error"]["code"] == "invalid_run"
 
 
 def test_unknown_run_returns_run_not_found(paired_service):

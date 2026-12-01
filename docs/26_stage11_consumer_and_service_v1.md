@@ -176,6 +176,7 @@ GET /v1/runs/{run_id}/trace
 GET /v1/runs/{run_id}/outputs
 GET /v1/runs/{run_id}/parameters
 GET /v1/runs/{run_id}/review
+GET /v1/runs/{run_id}/summary
 GET /v1/runs/{run_id}/change-set
 GET /v1/runs/{run_id}/pair
 ```
@@ -196,6 +197,14 @@ GET /v1/runs/{run_id}/pair
   text; `?format=markdown` selects `text/markdown; charset=utf-8` and
   `?format=json` selects the JSON envelope. Any other `format` value is a
   `400` with `error.code = "invalid_request"`.
+- `GET /v1/runs/{run_id}/summary` returns the read-only run summary
+  `pe-sim.run-summary.v1` defined by `docs/73` §7. It is built from the
+  published package on every request and is never written to disk. The
+  conventional acceptance spec is looked up only at
+  `<run_dir>/../specs/<experiment_id>.json`, and an `experiment_id` that would
+  escape that directory is refused rather than followed; an explicit
+  spec path is a CLI choice (`pe-sim run-summary --spec`) and is not
+  reachable over HTTP.
 - `GET /v1/runs/{run_id}/change-set` returns the read-only configuration diff
   `pe-sim.change-set.v1` (registered in `docs/68` §3.3, produced by
   `pe_sim.change_set`) with the named run as the `to` side. The `from` side is
@@ -212,19 +221,31 @@ GET /v1/runs/{run_id}/pair
   `change` plus a **verbatim projection** of each side's recorded conclusion
   under `sides.from` / `sides.to`: `run_id`, `status`, `claim.conclusion`,
   `claim.narrowed_by`, `evidence.level`, `qualification.level`,
-  `acceptance.verdict`, `acceptance.counts`, `acceptance_reason`. Every value is
+  `acceptance.verdict`, `acceptance.counts`, `acceptance_reason`, and
+  `package.{integrity,problems}`. Every value is
   copied from that run's `pe-sim.run-summary.v1`; the route derives nothing and
   judges neither side. The two sides are deliberately asymmetric: an
   unreadable current package keeps the shared `422 invalid_run`, while an
   unreadable earlier package returns `200` with `sides.from = null` and a
   `from_reason`, because a previous package that can no longer be read is a
-  fact a reader needs, not a reason to fail the whole view. The response shell
+  fact a reader needs, not a reason to fail the whole view. Both sides still
+  pass the publication gate, so no conclusion is projected out of a package
+  that does not verify. The response shell
   is `pe-sim.visualization-service.v1` with `plane = "pair"`; it is a
   convenience composition, not a new evidence envelope, so `docs/68` is
   unchanged.
 
 `/v1/discovery` lists only verified, displayable reference runs.  Each plane
 route verifies the run package before returning a contract.
+
+Section 3.2's publication gate is implemented once, in
+`visualization_service._verified_run_dir`, and every route that describes a run
+passes through it: `/summary`, `/change-set`, `/pair`, `/parameters`, and
+`/review` answer `422` with `error.code = "invalid_run"` for a directory whose
+state marker is not `PUBLISHED` or whose recorded digests no longer recompute.
+The readers themselves (`build_run_summary`, `build_change_set`) deliberately
+keep describing whatever they are handed, so a partly recorded package remains
+inspectable from the CLI; the gate belongs to the served surface only.
 
 Discovery reports the public contract identifiers exactly as serialized:
 `topology-descriptor-v1`, trace `1.0`, and outputs `1.0`. A discovered

@@ -126,10 +126,10 @@ pe-sim check-acceptance <spec.json> --run <run_dir> [--json]
 | --- | --- | --- | --- |
 | `sample_count` | `1` | 有 | 包内 `metrics.json` 的 `sample_count` |
 | `duration_s` | `s` | 有 | `config.snapshot.json` 的 `timebase.duration_s` |
-| `overshoot_pct` | `%` | 无 | 等 `docs/72` G2 的指标实现 |
-| `settling_time_s` | `s` | 无 | 同上 |
-| `steady_state_error_v` | `V` | 无 | 同上 |
-| `ripple_pp` | `V` | 无 | 同上（采样率不足时须报 `sampled_below_nyquist`） |
+| `overshoot_pct` | `%` | 有 | `summary_metrics`（`pe-sim run-metrics`，`docs/72` C1） |
+| `settling_time_s` | `s` | 有 | 同上 |
+| `steady_state_error_v` | `V` | 有 | 同上 |
+| `ripple_pp` | `V` | 有 | 同上（采样率不足时报 `sampled_below_nyquist` / `at_nyquist`，不影响峰峰值以外的判定） |
 | `efficiency` | `1` | 无 | 等派生指标入口 |
 | `duty_observed` | `1` | 无 | 等派生指标入口 |
 | `phase_margin_deg` | `deg` | 无 | 等 `pe-sim capability` 的 AC 回路 |
@@ -157,6 +157,10 @@ pe-sim run-summary <run_dir> [--spec <acceptance.json>] [--json]
 - 未给 `--spec` 时按约定查找 `<run_dir>/../specs/<experiment_id>.json`；
   找不到 → `analysis.declared=false`，`reason` 以 `no_spec_declared:` 开头并写出
   **查过的确切路径**；
+- `experiment_id` 来自包内 manifest，是**数据**而不是可信路径分量：写成
+  `../../elsewhere` 或绝对路径时，默认查找**不会越出** `specs/` 目录，而是
+  `analysis.declared=false`、`reason` 以 `no_spec_declared:` 开头并写明
+  `not a safe path component`。显式 `--spec` 是调用者自己的选择，不受此限制；
 - 给了或找到 → `analysis = {declared: true, kind: ...}`，并新增
   `acceptance` 键（`pe-sim.acceptance-check.v1` 对象）；
 - spec 存在但校验失败 → `analysis.declared=false`、`reason` 以 `spec_rejected:`
@@ -274,9 +278,19 @@ target 行的判定，也不产生证据：
 | 指标 | 公式 | 口径键 | 何时为 `null` |
 | --- | --- | --- | --- |
 | `overshoot_pct`（`%`） | 有 vref：`(max(vout)-vref)/vref*100`；无 vref：`(max(vout)-vout_final)/|vout_final|*100` | `basis`（`vref` 或 `final`） | 分母为 0（`zero_denominator`）、无样本（`not_recorded`） |
-| `settling_time_s`（`s`） | `t_end - t[last_outside]`，`last_outside` 是最后一次离开 ±`band` 带 | `band`（默认 `0.02`）、`reference_used` | 从未进入带内（`never_settled`） |
+| `settling_time_s`（`s`） | 最后一次离开 ±`band` 带之后**第一个样本的时刻**，减去 `since_time_s` | `band`（默认 `0.02`）、`reference_used`、`since`（`trace_start` / `input_schedule_last_step`）、`since_time_s`、`time_in_band_at_end_s` | 无参考值或无线迹（`not_recorded`）；**最后一个样本仍在带外**（`never_settled`） |
 | `steady_state_error_v`（`V`） | `vout_final - vref`，**保留符号** | — | 无 vref（`reference_not_recorded`） |
 | `ripple_pp_v`（`V`） | 只在 `qualification.steady_state` 记录的窗口上 `max-min` | `window` | `sampled_below_nyquist` / `at_nyquist` / `sampling_adequacy_unknown` / `steady_state_window_not_recorded` |
+
+**`settling_time_s` 的方向必须正确**：它回答"多久之后进入带内并**再没有离开**"，
+所以取的是最后一次越出带之后第一个样本的时刻；最后一个样本仍在带外时是 `null` +
+`never_settled`，而不是一个很小的数——那种数字会让 `settling_time_s <= X` 的验收
+目标**偏好**刚刚跌出带的最差运行。v1 报告的是 `t_end - t[last_outside]`，即"末端
+已经在带内多久"，方向正好相反；该读数并未丢弃，而是改名保留为
+`time_in_band_at_end_s`（它本身仍是一个真实事实，只是不是调节时间）。键的含义因此
+改变，`schema_version` 由 `1` 升为 `2`，`schema` 标识不变。测量起点由 `since` /
+`since_time_s` 记录：窗口内 `input_schedule` 有记录时取最后一个步进时刻
+（`input_schedule_last_step`），否则取第一个样本（`trace_start`）。
 
 **超调允许为负**（只有下冲、从未上冲），不取绝对值、不截断到 0。
 

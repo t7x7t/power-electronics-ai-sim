@@ -3,3 +3,6 @@ tests/fixtures/visualization_service/**/*.json text eol=lf
 # A published run package is byte-identical evidence; its hashes cover the exact
 # bytes, so never normalize line endings inside a fixture package.
 tests/fixtures/older_packages/** -text
+# The vendored assets are pinned by SHA-256 in `LICENSES.md`; the pin covers the exact
+# bytes, so a checkout must not rewrite their line endings on any platform.
+examples/visualization_consumer/assets/** -text

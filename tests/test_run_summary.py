@@ -30,6 +30,7 @@ from pe_sim.run_summary import (
     build_run_summary,
     render_run_summary,
 )
+from pe_sim.spec_check import ACCEPTANCE_SPEC_SCHEMA
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -758,3 +759,61 @@ def test_the_human_summary_flags_an_unreviewed_controller(tmp_path, capsys, monk
     text = capsys.readouterr().out
 
     assert "controller: pi (matches the recorded baseline; no human review)" in text
+
+# ---------------------------------------------------------------------------
+# The default spec path is derived from package data, so it is contained
+# ---------------------------------------------------------------------------
+
+
+def _acceptance_spec(experiment_id):
+    """A minimal valid acceptance spec: enough to be loaded, never judged here."""
+
+    return {
+        "schema": ACCEPTANCE_SPEC_SCHEMA,
+        "schema_version": 1,
+        "experiment_id": experiment_id,
+        "targets": [
+            {
+                "id": "enough_samples",
+                "metric": "sample_count",
+                "comparator": ">=",
+                "value": 2,
+                "unit": "1",
+            }
+        ],
+    }
+
+
+def test_an_experiment_id_that_escapes_the_specs_directory_is_not_followed(tmp_path):
+    root = tmp_path / "runs"
+    root.mkdir()
+    # ``<run_dir>/../specs/<experiment_id>.json`` with this id resolves to
+    # ``<tmp>/outside-spec.json``, one level above the runs root.
+    run = _write_package(root, run_id="escaping", experiment_id="../../outside-spec")
+    escaped = tmp_path / "outside-spec.json"
+    escaped.write_text(
+        json.dumps(_acceptance_spec("../../outside-spec")), encoding="utf-8"
+    )
+
+    summary = build_run_summary(run)
+
+    # The manifest is package data, not a trusted path component: the default
+    # lookup refuses to leave ``specs/`` and names the reason instead.
+    assert summary["analysis"]["reason"].startswith("no_spec_declared")
+    assert "not a safe path component" in summary["analysis"]["reason"]
+    assert summary["acceptance"] is None
+
+
+def test_an_explicit_spec_path_outside_the_runs_root_is_still_honoured(tmp_path):
+    root = tmp_path / "runs"
+    root.mkdir()
+    run = _write_package(root, run_id="explicit")
+    explicit = tmp_path / "elsewhere" / "spec.json"
+    explicit.parent.mkdir()
+    explicit.write_text(json.dumps(_acceptance_spec("demo_buck")), encoding="utf-8")
+
+    summary = build_run_summary(run, spec_path=explicit)
+
+    # Containing the *derived* default must not restrict a caller that names a
+    # different verification document on purpose (docs/73 section 7).
+    assert summary["acceptance"] is not None

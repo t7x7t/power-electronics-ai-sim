@@ -31,6 +31,8 @@ from pe_sim.summary_metrics import (
     REFERENCE_NOT_RECORDED,
     SAMPLED_BELOW_NYQUIST,
     SAMPLING_ADEQUACY_UNKNOWN,
+    SETTLED_SINCE_SCHEDULE_STEP,
+    SETTLED_SINCE_TRACE_START,
     STEADY_STATE_WINDOW_NOT_RECORDED,
     SUMMARY_METRICS_SCHEMA,
     build_summary_metrics,
@@ -250,32 +252,101 @@ def test_overshoot_keeps_the_sign_when_the_reference_is_never_reached(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# settling_time_s: exactly t_end - t[last_outside], with its convention
+# settling_time_s: when the response enters the band and stays there
 # ---------------------------------------------------------------------------
 
 
-def test_settling_time_is_the_elapsed_time_since_the_last_sample_outside_the_band(
-    tmp_path,
-):
+def test_settling_time_is_the_time_the_trace_enters_the_band_for_good(tmp_path):
     run = _write_package(
         tmp_path,
         run_id="settling",
-        samples=_rows([0.0, 0.5, 0.5, 1.0, 1.0], step_s=1.0),
+        samples=_rows([0.0, 0.5, 0.5, 1.0, 1.0]),
     )
 
     entry = build_summary_metrics(run)["metrics"]["settling_time_s"]
 
-    # t=[0,1,2,3,4]; the last sample outside the +/-2 % band is t=2.
-    assert entry["value"] == 2.0
-    assert entry["value"] == 4.0 - 2.0
+    # t=[0,1,2,3,4]e-4; the last sample outside the +/-2 % band is t=2e-4, so
+    # the response is settled from the first sample after it.
+    assert entry["value"] == pytest.approx(3e-4)
     assert entry["reason"] is None
+
+
+def test_settling_time_is_not_the_tail_duration_it_used_to_report(tmp_path):
+    run = _write_package(
+        tmp_path,
+        run_id="settling-tail",
+        samples=_rows([0.0, 0.5, 0.5, 1.0, 1.0]),
+    )
+
+    entry = build_summary_metrics(run)["metrics"]["settling_time_s"]
+
+    # The old formula reported ``t_end - t[last_outside]``: how long the tail
+    # has been continuously in band.  That is a recorded fact worth keeping,
+    # but it is not a settling time -- a ``settling_time_s <= X`` target fed
+    # the tail duration prefers the run that left the band most recently.
+    assert entry["time_in_band_at_end_s"] == pytest.approx(2e-4)
+    assert entry["value"] != pytest.approx(entry["time_in_band_at_end_s"])
+
+
+def test_a_trace_that_leaves_the_band_at_its_last_sample_never_settled(tmp_path):
+    run = _write_package(
+        tmp_path,
+        run_id="settling-late-exit",
+        samples=_rows([1.0, 1.0, 1.0, 0.5]),
+    )
+
+    entry = build_summary_metrics(run)["metrics"]["settling_time_s"]
+
+    # In band for three samples and outside at the end, so it is outside the
+    # band *now*: ``never_settled``, never ``0.0`` -- zero would read as the
+    # best possible settling time and would make the target prefer this run.
+    assert entry["value"] is None
+    assert entry["reason"] == NEVER_SETTLED
+    assert entry["time_in_band_at_end_s"] == 0.0
+
+
+def test_settling_time_counts_from_the_recorded_step_instant(tmp_path):
+    run = _write_package(
+        tmp_path,
+        run_id="settling-origin",
+        samples=_rows([0.0, 0.5, 0.5, 1.0, 1.0]),
+        input_schedule=[
+            {"time_s": 0.0, "vref": 1.0},
+            {"time_s": 2e-4, "vref": 1.0},
+        ],
+    )
+
+    entry = build_summary_metrics(run)["metrics"]["settling_time_s"]
+
+    # The last recorded schedule instant inside the trace is 2e-4 and the
+    # response is settled from 3e-4: one sample interval after that step.
+    assert entry["since"] == SETTLED_SINCE_SCHEDULE_STEP
+    assert entry["since_time_s"] == pytest.approx(2e-4)
+    assert entry["value"] == pytest.approx(1e-4)
+
+
+def test_settling_time_without_a_recorded_step_counts_from_the_trace_start(
+    tmp_path,
+):
+    run = _write_package(
+        tmp_path,
+        run_id="settling-no-step",
+        samples=_rows([0.0, 0.5, 0.5, 1.0, 1.0]),
+        input_schedule=[],
+    )
+
+    entry = build_summary_metrics(run)["metrics"]["settling_time_s"]
+
+    assert entry["since"] == SETTLED_SINCE_TRACE_START
+    assert entry["since_time_s"] == 0.0
+    assert entry["value"] == pytest.approx(3e-4)
 
 
 def test_settling_time_records_its_band_and_reference(tmp_path):
     run = _write_package(
         tmp_path,
         run_id="settling-band",
-        samples=_rows([0.0, 0.5, 0.5, 1.0, 1.0], step_s=1.0),
+        samples=_rows([0.0, 0.5, 0.5, 1.0, 1.0]),
     )
 
     entry = build_summary_metrics(run)["metrics"]["settling_time_s"]

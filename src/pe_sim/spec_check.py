@@ -970,7 +970,18 @@ def render_acceptance_check(document: Mapping[str, Any]) -> str:
                 f"({row.get('reason') or 'no reason recorded'})"
             )
     elif rows:
-        lines.append(f"all {len(rows)} entries pass")
+        verdict = document.get("verdict")
+        if verdict == "pass":
+            lines.append(f"all {len(rows)} entries pass")
+        else:
+            # Every row passed but the document is not ``pass``.  The cap in
+            # ``docs/73`` section 9 (an analysis type this package cannot
+            # answer) is the only way to get here, and "all N entries pass"
+            # alone would hide exactly the fact the cap exists to report.
+            lines.append(
+                f"all {len(rows)} entries pass; the overall verdict is "
+                f"{verdict or '<unrecorded>'}, not pass"
+            )
 
     unknown_metrics = document.get("unknown_metrics") or []
     if unknown_metrics:
