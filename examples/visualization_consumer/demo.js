@@ -40,6 +40,50 @@ const shorten = (value, limit) => {
   return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
 };
 
+/* ---------------- 中文对照：键与内核词表一一对应 ---------------- */
+/* 中文名只是为了读得快；括号里保留内核原词，逐字不改，便于对照日志与契约。
+   测试会用内核常量核对覆盖（tests/test_visualization_consumer_demo.py），
+   新增一个等级词而没补中文会直接挂测。未收录的取值原样显示，绝不编一个中文名。 */
+const VOCAB = {
+  claim: {
+    no_claim: "不可主张", exploratory: "探索性", bounded: "有界",
+    comparison_eligible: "可正式比较"
+  },
+  evidence: {
+    diagnostic_only: "仅诊断", functional: "功能性", limited: "受限",
+    comparable: "可比较"
+  },
+  qualification: { assessed: "已评估", partial: "部分评估", failed: "未通过" },
+  status: {
+    CREATED: "已创建", RUNNING: "运行中", RUN_OK: "运行成功", QUALIFIED: "已合格",
+    COMPARABLE: "可比较", DISQUALIFIED: "资格不符", INCOMPLETE: "未完成",
+    RUN_FAILED: "运行失败", LEARNING_ELIGIBLE: "可学习",
+    LEARNING_REJECTED: "学习被拒", LEARNING_UPDATED: "学习已更新"
+  },
+  acceptance: { pass: "通过", fail: "不通过", unknown: "未知" },
+  integrity: {
+    verified: "已校验", invalid: "校验失败", unverified: "未校验", unknown: "未知"
+  },
+  tree: { clean: "干净", dirty: "有未提交改动", unknown: "未知" },
+  gate: { pass: "通过", fail: "未通过", not_applicable: "不适用", limited: "受限" }
+};
+
+function gloss(kind, token) {
+  if (token === null || token === undefined || token === "") return "—";
+  const table = VOCAB[kind] || {};
+  const text = Object.prototype.hasOwnProperty.call(table, token) ? table[token] : null;
+  return text ? `${text}（${token}）` : String(token);
+}
+
+/* 记录时间逐字取自 catalog.created_at（UTC，形如 2026-10-30T06:09:24Z）。
+   刻意不做时区换算：本文件禁止任何 Date 构造，而且本地时区换算会把“记录的事实”
+   变成“渲染时的推断”。完整 ISO 串留在 title 里。 */
+function recordedTime(value) {
+  if (typeof value !== "string") return "—";
+  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})Z$/.exec(value);
+  return match ? `${match[1].slice(5)} ${match[2]}Z` : value;
+}
+
 function formatValue(value) {
   if (value === null || value === undefined) return "—";
   if (typeof value === "number") {
@@ -174,10 +218,20 @@ function classify(entry, member) {
 /* ---------------- 左栏渲染 ---------------- */
 function runLink(item) {
   const entry = item.entry;
-  const meta = `${dash(entry.plant_id)} · ${dash(entry.status)} · qual ${dash(entry.qualification_level)} · evidence ${dash(entry.evidence_level)}`;
-  return `<button type="button" class="run-link" data-run-id="${esc(entry.run_id)}" aria-current="${state.selected === entry.run_id ? "true" : "false"}" title="${esc(item.basis)}">` +
+  // 第二行只放能把两个 run 区分开的事实：实验、装置、记录时间。
+  // 状态/证据/合格性与左侧分组重复（分组本身就是它们算出来的），只在阻断性异常时才补一行。
+  const meta = `${dash(entry.experiment_id)} · ${dash(entry.plant_id)} · ${recordedTime(entry.created_at)}`;
+  const notes = [];
+  if (entry.status !== "QUALIFIED") notes.push(`运行 ${gloss("status", entry.status)}`);
+  if (entry.qualification_level === "failed") notes.push(`合格性 ${gloss("qualification", entry.qualification_level)}`);
+  const problems = Array.isArray(entry.problems) ? entry.problems.length : 0;
+  if (problems) notes.push(`问题 ${problems} 条`);
+  if (entry.published !== true) notes.push("未发布");
+  const exception = notes.length ? `<br><span class="ctx meta">${esc(notes.join(" · "))}</span>` : "";
+  const title = `${item.basis}；catalog：status=${formatValue(entry.status)}，evidence_level=${formatValue(entry.evidence_level)}，qualification_level=${formatValue(entry.qualification_level)}，created_at=${formatValue(entry.created_at)}`;
+  return `<button type="button" class="run-link" data-run-id="${esc(entry.run_id)}" aria-current="${state.selected === entry.run_id ? "true" : "false"}" title="${esc(title)}">` +
     `<span class="mono">${esc(entry.run_id)}</span> <span class="chip ${item.group.tone}">${esc(item.group.name)}</span><br>` +
-    `<span class="ctx meta">${esc(meta)}</span></button>`;
+    `<span class="ctx meta">${esc(meta)}</span>${exception}</button>`;
 }
 
 function renderFleet() {
@@ -210,11 +264,11 @@ function titleChips(item, trace, parameters) {
   const integrity = metadata.integrity;
   const tree = firstDefined(metadata.working_tree_status, pack.working_tree_status);
   return [
-    chip("chip-neutral", "i-database", `evidence ${formatValue(firstDefined(metadata.evidence_level, entry.evidence_level))}`, `来源：trace.provenance.metadata.evidence_level，回退 catalog.evidence_level${traceNote}`),
-    chip("chip-neutral", "i-play", `run ${formatValue(firstDefined(metadata.run_status, entry.status))}`, `来源：trace.provenance.metadata.run_status，回退 catalog.status${traceNote}`),
-    chip(integrity === "verified" ? "chip-ok" : integrity ? "chip-bad" : "chip-neutral", "i-shield-check", `integrity ${formatValue(integrity)}`, `来源：trace.provenance.metadata.integrity${traceNote}`),
-    chip("chip-neutral", "i-layers", `qualification ${formatValue(entry.qualification_level)}`, "来源：catalog.qualification_level"),
-    chip(tree === "clean" ? "chip-ok" : tree ? "chip-warn" : "chip-neutral", "i-file-text", `工作树 ${formatValue(tree)}`, `来源：trace.provenance.metadata.working_tree_status，回退 parameters.package.working_tree_status${traceNote}`)
+    chip("chip-neutral", "i-database", `证据 ${gloss("evidence", firstDefined(metadata.evidence_level, entry.evidence_level))}`, `来源：trace.provenance.metadata.evidence_level，回退 catalog.evidence_level${traceNote}`),
+    chip("chip-neutral", "i-play", `运行 ${gloss("status", firstDefined(metadata.run_status, entry.status))}`, `来源：trace.provenance.metadata.run_status，回退 catalog.status${traceNote}`),
+    chip(integrity === "verified" ? "chip-ok" : integrity ? "chip-bad" : "chip-neutral", "i-shield-check", `完整性 ${gloss("integrity", integrity)}`, `来源：trace.provenance.metadata.integrity${traceNote}`),
+    chip("chip-neutral", "i-layers", `合格性 ${gloss("qualification", entry.qualification_level)}`, "来源：catalog.qualification_level"),
+    chip(tree === "clean" ? "chip-ok" : tree ? "chip-warn" : "chip-neutral", "i-file-text", `工作树 ${gloss("tree", tree)}`, `来源：trace.provenance.metadata.working_tree_status，回退 parameters.package.working_tree_status${traceNote}`)
   ].join(" ");
 }
 
@@ -555,11 +609,11 @@ function summaryExceptions(envelope) {
     // ``not_applicable`` is a recorded fact, not a defect: a gate that does not
     // apply to this run mode must not be presented as something to fix.
     if (!gate || gate.status === "pass" || gate.status === "not_applicable") return;
-    lines.push(`gate ${dash(gate.gate_id)}: ${dash(gate.status)}`);
+    lines.push(`gate ${dash(gate.gate_id)}：${gloss("gate", gate.status)}`);
   });
   const match = envelope.analysis_match;
   if (match && match.declared === true && match.verdict !== "pass") {
-    lines.push(`analysis ${dash(match.kind)}: ${dash(match.verdict)}（${shorten(match.reason || "未记录原因", 90)}）`);
+    lines.push(`analysis ${dash(match.kind)}：${gloss("acceptance", match.verdict)}（${shorten(match.reason || "未记录原因", 90)}）`);
   }
   const metrics = envelope.metrics && typeof envelope.metrics === "object" && envelope.metrics.metrics && typeof envelope.metrics.metrics === "object" ? envelope.metrics.metrics : {};
   Object.keys(metrics).forEach((name) => {
@@ -590,12 +644,12 @@ function summaryPanel(result) {
   const envelope = result.value && typeof result.value === "object" ? result.value : {};
   const evidence = envelope.evidence && typeof envelope.evidence === "object" ? envelope.evidence : {};
   const claim = envelope.claim && typeof envelope.claim === "object" ? envelope.claim : {};
-  const fact = [dash(envelope.run_id), dash(envelope.status), `evidence=${dash(evidence.level)}`, `claim=${dash(claim.conclusion)}`].join(" | ");
+  const fact = [dash(envelope.run_id), gloss("status", envelope.status), `证据 ${gloss("evidence", evidence.level)}`, `结论 ${gloss("claim", claim.conclusion)}`].join(" | ");
   const acceptance = envelope.acceptance && typeof envelope.acceptance === "object" ? envelope.acceptance : null;
   const counts = acceptance && acceptance.counts && typeof acceptance.counts === "object" ? acceptance.counts : {};
   const goal = acceptance
-    ? `acceptance: ${dash(acceptance.verdict)}（pass ${firstDefined(counts.pass, 0)} / fail ${firstDefined(counts.fail, 0)} / unknown ${firstDefined(counts.unknown, 0)}）`
-    : `acceptance: 未声明（${shorten(envelope.acceptance_reason || "未记录原因", 90)}）`;
+    ? `验收 ${gloss("acceptance", acceptance.verdict)}（通过 ${firstDefined(counts.pass, 0)} / 不通过 ${firstDefined(counts.fail, 0)} / 未知 ${firstDefined(counts.unknown, 0)}）`
+    : `验收 未声明（${shorten(envelope.acceptance_reason || "未记录原因", 90)}）`;
   const exceptions = summaryExceptions(envelope);
   const body = exceptions.length
     ? `<ul>${exceptions.map((line) => `<li>${esc(line)}</li>`).join("")}</ul>`
@@ -625,18 +679,18 @@ function changePanel(result) {
     claim: (side) => {
       const claim = side.claim && typeof side.claim === "object" ? side.claim : {};
       const narrowed = Array.isArray(claim.narrowed_by) ? claim.narrowed_by.length : 0;
-      const conclusion = String(dash(claim.conclusion));
+      const conclusion = gloss("claim", claim.conclusion);
       return narrowed ? `${conclusion}（限制 ${narrowed} 条）` : conclusion;
     },
-    evidence: (side) => String(dash(side.evidence && typeof side.evidence === "object" ? side.evidence.level : null)),
-    qualification: (side) => String(dash(side.qualification && typeof side.qualification === "object" ? side.qualification.level : null)),
+    evidence: (side) => gloss("evidence", side.evidence && typeof side.evidence === "object" ? side.evidence.level : null),
+    qualification: (side) => gloss("qualification", side.qualification && typeof side.qualification === "object" ? side.qualification.level : null),
     acceptance: (side) => {
       const acceptance = side.acceptance && typeof side.acceptance === "object" ? side.acceptance : {};
       if (acceptance.verdict === null || acceptance.verdict === undefined) {
         return `未声明（${shorten(side.acceptance_reason || "未记录原因", 80)}）`;
       }
       const counts = acceptance.counts && typeof acceptance.counts === "object" ? acceptance.counts : {};
-      return `${formatValue(acceptance.verdict)}（pass ${formatValue(counts.pass)} / fail ${formatValue(counts.fail)} / unknown ${formatValue(counts.unknown)}）`;
+      return `${gloss("acceptance", acceptance.verdict)}（通过 ${formatValue(counts.pass)} / 不通过 ${formatValue(counts.fail)} / 未知 ${formatValue(counts.unknown)}）`;
     }
   };
   const sideRows = ["claim", "evidence", "qualification", "acceptance"].slice(0, MAX_SIDE_ROWS).map((label) => {
@@ -750,6 +804,12 @@ async function bootstrap() {
   }
   const discovery = discoveryResult.status === "fulfilled" ? discoveryResult.value : null;
   const members = discovery && Array.isArray(discovery.runs) ? new Set(discovery.runs.map((run) => run.run_id)) : null;
+  // 最新的在前：created_at 是 ISO-8601 UTC，字符串序即时间序；没记时间的排到最后。
+  runs.sort((left, right) => {
+    const a = typeof left.created_at === "string" ? left.created_at : "";
+    const b = typeof right.created_at === "string" ? right.created_at : "";
+    return a < b ? 1 : a > b ? -1 : 0;
+  });
   state.runs = runs.map((entry) => {
     const member = members ? members.has(entry.run_id) : null;
     const info = classify(entry, member);

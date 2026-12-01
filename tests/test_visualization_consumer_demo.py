@@ -539,8 +539,8 @@ def test_summary_panel_states_the_clean_case_instead_of_an_empty_list() -> None:
 @pytest.mark.parametrize(
     ("label", "template", "reason_key"),
     (
-        ("gate", "gate ${dash(gate.gate_id)}: ${dash(gate.status)}", None),
-        ("analysis", "analysis ${dash(match.kind)}: ${dash(match.verdict)}（", "match.reason"),
+        ("gate", 'gate ${dash(gate.gate_id)}：${gloss("gate", gate.status)}', None),
+        ("analysis", 'analysis ${dash(match.kind)}：${gloss("acceptance", match.verdict)}（', "match.reason"),
         ("metric", "metric ${name}: 无法计算（", "entry.reason"),
         ("consistency", "不一致 ${dash(issue.field)}：manifest 与 ${dash(issue.source)} 不同", None),
         ("controller", "controller ${dash(controller.id)}: ", "controller.reason"),
@@ -757,5 +757,130 @@ def test_the_change_panel_survives_a_missing_manifest() -> None:
     assert defaults, "demo.js must keep DEFAULT_PANELS as the fallback"
     assert '{ id: "change", title: "与上一次的差异", needs: ["pair"] }' in defaults.group(1), (
         "the fallback must mount the change panel with the same plane name"
+    )
+
+
+# --- I. reading speed: one glossary and an identifying rail -------------------
+#
+# Two failures this section prevents.  First, a bilingual page that shows raw
+# contract tokens (`functional`, `QUALIFIED`, `exploratory`) is slower to read
+# than one that shows the Chinese name with the token kept beside it, and a
+# glossary that silently misses a new rung of a ladder is worse than none: it
+# looks complete.  Second, a rail whose second line repeats the same three
+# tokens for every run distinguishes nothing, so the reader has to open each run
+# to find out which one it is.
+
+
+def _js_object_body(source: str, header: str) -> str:
+    """Return the text between ``header`` and its closing brace."""
+
+    start = source.find(header)
+    assert start != -1, f"demo.js no longer declares {header!r}"
+    start += len(header)
+    depth = 1
+    for index in range(start, len(source)):
+        if source[index] == "{":
+            depth += 1
+        elif source[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return source[start:index]
+    raise AssertionError(f"{header!r} is never closed")
+
+
+def _vocab_kind(kind: str) -> set[str]:
+    body = _js_object_body(_read_text(ROOT / "demo.js"), "const VOCAB = {")
+    inner = _js_object_body(body, f"{kind}: {{")
+    return set(re.findall(r"([A-Za-z_][A-Za-z0-9_]*)\s*:\s*\"", inner))
+
+
+@pytest.mark.parametrize(
+    ("kind", "constant"),
+    [
+        ("claim", None),
+        ("evidence", None),
+        ("qualification", None),
+    ],
+)
+def test_every_closed_ladder_value_has_a_gloss(kind: str, constant: object) -> None:
+    from pe_sim.checks import CHECK_LEVELS
+    from pe_sim.claim import CLAIM_CONCLUSIONS
+    from pe_sim.time_model import RUNTIME_EVIDENCE_LEVELS
+
+    expected = {
+        "claim": set(CLAIM_CONCLUSIONS),
+        "evidence": set(RUNTIME_EVIDENCE_LEVELS),
+        "qualification": set(CHECK_LEVELS),
+    }[kind]
+
+    missing = expected - _vocab_kind(kind)
+    assert not missing, (
+        f"the glossary has no Chinese name for {sorted(missing)} under {kind!r}; "
+        "a reader would meet a bare token exactly where the page promises a "
+        "translation"
+    )
+    extra = _vocab_kind(kind) - expected
+    assert not extra, (
+        f"the glossary names {sorted(extra)} under {kind!r}, which the kernel "
+        "ladder does not contain; a translation for a word the kernel cannot "
+        "emit is a promise the page cannot keep"
+    )
+
+
+def test_an_unknown_token_is_shown_verbatim() -> None:
+    body = _js_function(_read_text(ROOT / "demo.js"), "gloss")
+
+    assert "String(token)" in body, (
+        "a token the glossary does not cover must be shown as itself; inventing "
+        "a Chinese name for an unknown token is how a page starts lying"
+    )
+    assert "hasOwnProperty" in body, (
+        "the lookup must not fall through to Object.prototype names"
+    )
+
+
+def test_the_recorded_time_is_shown_as_recorded() -> None:
+    body = _js_function(_read_text(ROOT / "demo.js"), "recordedTime")
+
+    assert "Z$" in body, "the timestamp is read as the recorded ISO-8601 UTC form"
+    assert "Date" not in body, (
+        "converting to local time would turn a recorded fact into a rendering-time "
+        "guess, and the page forbids Date for exactly that reason"
+    )
+
+
+def test_the_rail_distinguishes_runs_by_experiment_plant_and_time() -> None:
+    body = _js_function(_read_text(ROOT / "demo.js"), "runLink")
+
+    assert "entry.experiment_id" in body, "the rail must name the experiment"
+    assert "entry.plant_id" in body, "the rail must name the plant"
+    assert "recordedTime(entry.created_at)" in body, (
+        "the rail must show when the run was recorded, or two runs of one "
+        "experiment are indistinguishable"
+    )
+    assert "evidence ${" not in body and "qual ${" not in body, (
+        "the second line must not repeat the evidence and qualification tokens: "
+        "the left-hand group is already computed from them"
+    )
+
+
+def test_the_rail_flags_only_blocking_exceptions() -> None:
+    body = _js_function(_read_text(ROOT / "demo.js"), "runLink")
+
+    assert 'entry.status !== "QUALIFIED"' in body, (
+        "a run that did not qualify must say so on its own row"
+    )
+    assert "problems" in body, "recorded catalog problems must be visible"
+    assert '"failed"' in body, (
+        "a failed qualification is blocking; it must be flagged while a merely "
+        "partial one is not, or every row carries a warning"
+    )
+
+
+def test_the_rail_is_sorted_newest_first() -> None:
+    js = _read_text(ROOT / "demo.js")
+
+    assert "created_at" in js and "runs.sort(" in js, (
+        "the rail must be ordered by the recorded time, not by directory name"
     )
 
