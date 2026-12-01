@@ -87,7 +87,7 @@
 | `pe-sim.capabilities.v1` | `capabilities.py:35` | `capabilities` | `tests/test_capabilities.py` | 有消费者 |
 | `pe-sim.capability-analysis.v1` | `capability_analysis.py:42` | 输入文档：`capability <config>` 读取；没有命令写出它 | `tests/test_capability_cli.py`（只作为输入构造，断言的是 report 字段） | 仅测试 |
 | `pe-sim.capability-report.v1` | `capability_analysis.py:43` | `capability`（stdout；`output.directory` 时另写 `capability-report.json`） | `tests/test_capability_cli.py` | 有消费者 |
-| `pe-sim.change-set.v1` | `change_set.py:58` | `change-set --json` | `tests/test_change_set.py` | 有消费者 |
+| `pe-sim.change-set.v1` | `change_set.py:58` | `change-set --json`；服务 `GET /v1/runs/{id}/change-set` | `tests/test_change_set.py`、`tests/test_visualization_service_change_set.py` | 有消费者 |
 | `pe-sim.circuit-devices.v1` | `circuit_devices.py:49` | `describe-devices`；也作为设备拒绝信封的 `issues_schema` | `tests/test_agent_topology_surface.py` | 有消费者 |
 | `pe-sim.claim.v1` | `claim.py:39` | 无独立出口；嵌在 `parameter-view` 的 `claim` 段与 `run-summary` 的 `claim` 段 | `tests/test_claim_conclusion.py`、`demo.js:524-528` | 有消费者 |
 | `pe-sim.compatibility.v1` | `compatibility.py:26` | 无独立出口；嵌在 `inspect-run` 的 `summary.compatibility` 与 `parameter-view` 的 `package.compatibility` | `tests/test_compatibility.py`、`tests/test_inspection.py` | 有消费者 |

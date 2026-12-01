@@ -176,6 +176,7 @@ GET /v1/runs/{run_id}/trace
 GET /v1/runs/{run_id}/outputs
 GET /v1/runs/{run_id}/parameters
 GET /v1/runs/{run_id}/review
+GET /v1/runs/{run_id}/change-set
 ```
 
 - `GET /health` returns service status and `read_only: true`.
@@ -194,6 +195,18 @@ GET /v1/runs/{run_id}/review
   text; `?format=markdown` selects `text/markdown; charset=utf-8` and
   `?format=json` selects the JSON envelope. Any other `format` value is a
   `400` with `error.code = "invalid_request"`.
+- `GET /v1/runs/{run_id}/change-set` returns the read-only configuration diff
+  `pe-sim.change-set.v1` (registered in `docs/68` §3.3, produced by
+  `pe_sim.change_set`) with the named run as the `to` side. The `from` side is
+  paired automatically: the most recent strictly earlier sibling directory
+  under the same runs root that records the same `experiment_id`, with a
+  manifest `created_at` strictly earlier than the named run's; a tie for
+  "most recent earlier" is refused, never broken by directory name. When no
+  such sibling exists - or the named run records no `experiment_id` or no
+  usable `created_at` - the response is `409` with
+  `error.code = "no_previous_run"` and a message naming the reason and asking
+  for `--previous`. The envelope is returned unchanged (no wrapper, no extra
+  keys), and neither directory is written to.
 
 `/v1/discovery` lists only verified, displayable reference runs.  Each plane
 route verifies the run package before returning a contract.
@@ -205,10 +218,12 @@ directory identifier; packages where those identities differ are not served.
 
 `contract_schemas` carries exactly those three visualization contracts.
 Discovery separately reports an `inspection_schemas` object,
-`{"parameters": "pe-sim.parameter-view.v1", "claim": "pe-sim.claim.v1",
-"review": "pe-sim.run-review.v1"}`; the parameter view, the claim, and the
-review are inspection surfaces, not visualization contracts, so they are not
-added to `contract_schemas`.
+`{"change_set": "pe-sim.change-set.v1",
+"parameters": "pe-sim.parameter-view.v1", "claim": "pe-sim.claim.v1",
+"review": "pe-sim.run-review.v1", "summary": "pe-sim.run-summary.v1"}`; the
+change set, the parameter view, the claim, the review, and the summary are
+inspection surfaces, not visualization contracts, so they are not added to
+`contract_schemas`.
 
 `run_id` is a single safe path component. Parent traversal, separators,
 symlinks, unknown routes, and non-GET methods are rejected. The service sends

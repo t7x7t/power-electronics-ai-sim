@@ -10,6 +10,7 @@ import re
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from .change_set import CHANGE_SET_SCHEMA, ChangeSetError, build_change_set
 from .claim import CLAIM_SCHEMA
 from .outputs import OUTPUT_SCHEMA_VERSION
 from .parameter_view import PARAMETER_VIEW_SCHEMA, ParameterViewError, build_parameter_view
@@ -181,6 +182,7 @@ def create_server(runs_root: str | Path, host: str = "127.0.0.1", port: int = 87
                     "read_only": True,
                     "contract_schemas": _CONTRACT_SCHEMAS,
                     "inspection_schemas": {
+                        "change_set": CHANGE_SET_SCHEMA,
                         "parameters": PARAMETER_VIEW_SCHEMA,
                         "claim": CLAIM_SCHEMA,
                         "review": REVIEW_SCHEMA,
@@ -248,6 +250,23 @@ def create_server(runs_root: str | Path, host: str = "127.0.0.1", port: int = 87
                 if summary.get("run_id") != run_id:
                     raise _error(HTTPStatus.NOT_FOUND, "run_not_found", "published run was not found")
                 self._send(HTTPStatus.OK, summary)
+                return
+            if len(parts) == 5 and parts[:3] == ["", "v1", "runs"] and parts[4] == "change-set":
+                # Pairing surface: the read-only ``pe-sim.change-set.v1``
+                # envelope, with the ``from`` side paired automatically against
+                # the most recent earlier sibling run of the same experiment.
+                # ``ChangeSetError`` subclasses ``ValueError``, so it is
+                # converted here on purpose: the generic handler in ``do_GET``
+                # would answer ``422 invalid_run``, which is the wrong meaning
+                # for "there is nothing to compare against".
+                run_id = unquote(parts[3])
+                try:
+                    change_set = build_change_set(_safe_run_dir(root, run_id))
+                except ChangeSetError as exc:
+                    raise _error(HTTPStatus.CONFLICT, "no_previous_run", str(exc)) from exc
+                if change_set["to"]["run_id"] != run_id:
+                    raise _error(HTTPStatus.NOT_FOUND, "run_not_found", "published run was not found")
+                self._send(HTTPStatus.OK, change_set)
                 return
             if len(parts) == 5 and parts[:3] == ["", "v1", "runs"] and parts[4] in _PLANES:
                 run_id = unquote(parts[3])

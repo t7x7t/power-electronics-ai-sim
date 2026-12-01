@@ -35,8 +35,8 @@ REQUIRED_IDS = (
     "app-bar-status", "fleet-groups", "detail", "run-title", "error-region",
     "panel-rack", "live-region",
 )
-PANEL_NAMES = frozenset({"provenance", "topology", "trace", "outputs", "parameters", "review", "summary"})
-PANEL_NEEDS = frozenset({"trace", "topology", "outputs", "parameters", "review", "summary"})
+PANEL_NAMES = frozenset({"provenance", "topology", "trace", "outputs", "parameters", "review", "summary", "change"})
+PANEL_NEEDS = frozenset({"trace", "topology", "outputs", "parameters", "review", "summary", "change"})
 PANELS_MARKER = "demo-panels-v1"
 PROVENANCE_EXEMPT = frozenset({"LICENSES.md", "README.md"})
 #: ``__future__`` is a compiler directive, not a runtime dependency.
@@ -601,4 +601,103 @@ def test_summary_panel_never_becomes_a_field_dump() -> None:
         "the whole envelope must not be flattened into a key/value list"
     )
     assert "JSON.stringify" not in combined, "no serialized envelope may be printed"
+
+
+# --- H. the change plane states what differs from the previous run ------------
+#
+# Same constraint as G: no browser and no JS engine, so the renderer is checked
+# as source text.  The envelope is ``pe-sim.change-set.v1``
+# (``src/pe_sim/change_set.py``); the panel must read its documented keys and
+# never request anything itself.
+
+
+def _change_source() -> str:
+    """Return the source of the change-plane renderer."""
+
+    return _js_function(_read_text(ROOT / "demo.js"), "changePanel")
+
+
+def test_the_change_plane_is_declared_and_the_manifest_ships_the_panel() -> None:
+    declared = re.search(
+        r"const PANEL_NEEDS = \[(.*?)\];", _read_text(ROOT / "demo.js"), re.DOTALL
+    )
+    assert declared, "demo.js must declare the closed plane vocabulary in PANEL_NEEDS"
+    planes = re.findall(r'"([a-z]+)"', declared.group(1))
+    assert "change" in planes, f"PANEL_NEEDS must list the change plane; got {planes}"
+
+    data = json.loads(_read_text(ROOT / "panels.json"))
+    panels = {panel.get("id"): panel for panel in data["panels"]}
+    assert "change" in panels, (
+        f"panels.json must ship the change panel; got {sorted(map(str, panels))}"
+    )
+    assert panels["change"].get("needs") == ["change"], "the panel reads exactly one plane"
+    assert panels["change"].get("title") == "与上一次的差异", (
+        "the title states what is compared"
+    )
+    assert "entry" not in panels["change"], (
+        "the built-in change panel renders in demo.js, not an entry module"
+    )
+    order = [panel.get("id") for panel in data["panels"]]
+    assert order.index("change") == order.index("summary") + 1, (
+        f"the change panel sits right after the summary panel; got {order}"
+    )
+
+
+def test_the_change_renderer_reads_the_contract_keys() -> None:
+    body = _change_source()
+    assert "function changePanel(result)" in body, (
+        "the renderer takes the settled plane result, like every other panel"
+    )
+    for key in ("pairing", "unclassified", "unsupported"):
+        assert key in body, (
+            f"the change panel must read the contract key {key!r}, not a self-invented one"
+        )
+    assert 'result.status !== "fulfilled"' in body, (
+        "a rejected plane must not be rendered as an empty diff"
+    )
+    assert "errorBox(failText(result.reason))" in body, (
+        "a rejected plane is shown as its reason, like the other panels"
+    )
+
+
+def test_the_change_renderer_only_renders() -> None:
+    body = _change_source()
+    for token in ("fetch(", "http", "POST", "PUT", "DELETE"):
+        assert token not in body, f"the change renderer must only render; found {token!r}"
+
+
+def test_the_change_renderer_caps_the_parameter_rows() -> None:
+    body = _change_source()
+    assert re.search(r"MAX_ROWS\s*=\s*8", body), "the row cap must be one named constant"
+    assert "slice(0, MAX_ROWS)" in body, "the cap must truncate the rows, not merely be declared"
+    assert "还有" in body and "条" in body, (
+        "the truncated case must state how many rows are not shown"
+    )
+
+
+def test_the_change_renderer_states_the_clean_case() -> None:
+    body = _change_source()
+    assert "无差异" in body, "the no-difference case is a sentence, not a blank panel"
+    assert 'class="empty-state"' in body, (
+        "the clean case uses the page's existing empty-state style"
+    )
+
+
+def test_demo_js_fetches_the_change_plane_and_routes_it_to_the_renderer() -> None:
+    js = _read_text(ROOT / "demo.js")
+    assert "change: [`${base}/change-set`, true]" in js, (
+        "selectRun must request /v1/runs/<runId>/change-set through the same PLANS table"
+    )
+    assert "change: changePanel" in js, "the built-in renderer must be reachable from RENDERERS"
+
+
+def test_the_change_panel_survives_a_missing_manifest() -> None:
+    """Both read paths must carry the panel, or a missing panels.json drops it."""
+
+    js = _read_text(ROOT / "demo.js")
+    defaults = re.search(r"const DEFAULT_PANELS = \[(.*?)\];", js, re.DOTALL)
+    assert defaults, "demo.js must keep DEFAULT_PANELS as the fallback"
+    assert '{ id: "change", title: "与上一次的差异", needs: ["change"] }' in defaults.group(1), (
+        "the fallback must mount the change panel too"
+    )
 
