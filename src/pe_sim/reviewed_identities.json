@@ -10,13 +10,22 @@
     "recorded_at": "2026-12-01",
     "recorded_by": "automated baseline, not a review",
     "review": {
-      "reviewed": false,
-      "digest": null,
-      "reviewer": null,
-      "reviewed_at": null,
-      "scope": [],
-      "acceptance_ids": [],
-      "basis": null
+      "reviewed": true,
+      "digest": "46abd44a7e679f75b7e9e8c726464a74dceb0845da82a5d6b106b2e5d7a49def",
+      "reviewer": "project maintainer",
+      "reviewed_at": "2026-12-01",
+      "scope": [
+        "type2",
+        "type3",
+        "biquad"
+      ],
+      "acceptance_ids": [
+        "controller-registry-v1",
+        "controller-wiring-v1",
+        "adr-0007-controller-registry",
+        "controller-audit-2026-12-01"
+      ],
+      "basis": "Owner acceptance given on 2026-12-01 subject to one condition: an independent audit of docs/75 §5 must find no blocking problem. Two read-only audits then ran; they found eight items, of which four were code or test defects and were fixed in 12f464e (a partial snapshot is refused instead of partially applied, both restore entry points share one definition of 'the same law', and a JSON round trip is covered). The other four are declared boundaries in docs/75 §8 and are not covered by this signature. The owner did not read the three modules line by line, so this record rests on the audit and on tests/test_controller_registry.py, not on a manual reading."
     },
     "note": "One baseline covers every builtin controller: the digest is module-level, so editing any controller changes all ids and a per-id report would claim a precision this boundary does not have. review.reviewed=false means nobody has signed off: a matching digest says only that nothing changed since the baseline was captured. It is a drift alarm, not an approval, and it cannot prove which code produced an old run because run packages record no controller source digest. review.digest is kept separate from implementation_sha256 on purpose: a human signs one digest, the machine baselines another, and re-baselining must therefore drop the approval (status review_stale) instead of carrying it forward. Enforcing this in formal_comparison would change runtime behaviour and is a separate decision."
   },

@@ -636,11 +636,18 @@ def _baseline(status, *, reviewed=False):
     }
 
 
-def test_a_recorded_controller_reports_identity_and_baseline_separately(tmp_path):
+def test_a_recorded_controller_reports_identity_and_baseline_separately(tmp_path, monkeypatch):
+    import pe_sim.run_summary as run_summary_module
+
     root = tmp_path / "runs"
     root.mkdir()
     run = _write_package(
         root, run_id="run-a", manifest_extra={"controller": _controller()}
+    )
+    # Pin the baseline explicitly: this test is about how the section reports an
+    # unsigned baseline, not about whether the shipped pin happens to be signed.
+    monkeypatch.setattr(
+        run_summary_module, "controller_baseline", lambda: _baseline("baseline_only")
     )
 
     summary = build_run_summary(run)
@@ -735,11 +742,16 @@ def test_a_package_without_a_controller_says_so(tmp_path):
     assert controller["reason"]
 
 
-def test_the_human_summary_flags_an_unreviewed_controller(tmp_path, capsys):
+def test_the_human_summary_flags_an_unreviewed_controller(tmp_path, capsys, monkeypatch):
+    import pe_sim.run_summary as run_summary_module
+
     root = tmp_path / "runs"
     root.mkdir()
     run = _write_package(
         root, run_id="run-a", manifest_extra={"controller": _controller()}
+    )
+    monkeypatch.setattr(
+        run_summary_module, "controller_baseline", lambda: _baseline("baseline_only")
     )
 
     assert main(["run-summary", str(run)]) == 0

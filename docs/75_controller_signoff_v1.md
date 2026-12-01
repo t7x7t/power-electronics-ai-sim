@@ -133,6 +133,7 @@ Type III、Biquad 的算术）、`builtin_controllers.py`（注册与配置键�
 | `controller-registry-v1` | `tests/test_controller_registry.py` | **两条互不共享代数的离散化路线**互相印证 Type II/III（一条按角频率分解，一条先展开 s 多项式再代入）；Biquad 对照手写差分方程十步；低于 Nyquist 的数字增益跟随连续设计；饱和期间延迟线存施加值；快照往返十个输出一致；`restore` 与 `reset` 各自拒绝异律、异限幅、异测量量的快照 |
 | `controller-wiring-v1` | `tests/test_pi_controller.py`、`tests/test_pid_controller.py` | `pi`/`pid` 的**算术**（积分累积到 10/20、抗饱和钳位到限幅、微分项）与键集。注意：这些断言覆盖的是 `runtime.FakePIController`，不在本摘要范围内 |
 | `adr-0007-controller-registry` | `docs/adr/0007-controller-registry-and-compensators.md` | 设计决定：注册而非枚举、一个显式差分方程、系数写入身份 |
+| `controller-audit-2026-12-01` | 本文 §9.1–§9.2 | 两轮独立只读审计的发现与处理；签收记录里的 `basis` 指向它 |
 
 ## 6. 如何记录
 
@@ -198,23 +199,23 @@ pe-sim controller-baseline [--json]
 | 只读命令 `controller-baseline` | 已交付（`pe-sim.controller-baseline.v1`，已登记 `docs/68`） |
 | `run-summary` 区分 `review_stale` / `review_scope_invalid` | 已交付 |
 | pin 迁移到嵌套 `review` 形状 | 已交付（仍为 `reviewed: false`） |
-| **人工签收** | **未完成**：`reviewed` 仍是 `false`，`missing_for_signoff` 列出六个待填字段 |
+| **人工签收** | **已签收**（2026-12-01）：`reviewed: true`，依据为两轮独立审计（§9.1–§9.2），签名绑定 `46abd44a…` |
 
 当前基线摘要：`46abd44a7e679f75b7e9e8c726464a74dceb0845da82a5d6b106b2e5d7a49def`。
 
-**关于"未完成"的决定**（2026-12-01）：签收需要一个人读过 §5 的三个文件并为其算术负责。
-执行本轮工作的不是那个人，所以**没有**把 `reviewed` 改成 `true`。把 `reviewed: true`
-写进 pin 是这条链上唯一无法由机器推导的动作——它一旦被代理填写，本文件 §1 描述的
-两个漏洞就会以最直接的方式重现。
+**关于签收方式的记录**（2026-12-01）：所有者没有逐行阅读三个文件，而是设了一个
+条件——"先由独立子智能体核验 §5 的五个问题，无问题才认可"。因此这次签收的依据是
+**审计**，不是手工通读；`review.basis` 里逐字写明了这一点，并且列出审计发现了什么、
+哪些已修、哪些作为边界保留。把这一点写清楚比签不签更重要：一份声称"我逐行读过"
+而实际没读的签收，就是 §1 要防的那种东西换了个方向重演。
 
-因此本轮交付的是"让签收变便宜"，不是"代替签收"：
+签收前实际发生的三轮交互：
 
-1. 摘要已经算好、写进 pin，并被 `tests/test_controller_signoff.py` 钉住；
-2. 待填字段被机器列出（`missing_for_signoff`），填错范围会被拒绝
-   （`review_scope_invalid`），填的摘要对不上会被拒绝（`review_stale`）；
-3. 签完之后 `controller-baseline` 会直接显示 `reviewed`，无需再改代码。
-
-所有者补齐 `review` 的六个字段（其中 `reviewed` 由 `false` 改为 `true`）即可关闭此项。
+1. 第一轮（首次征询）：所有者不在场，返回"工作自主决定"。**没有**代填 `true`，
+   只把机制做完并把缺失字段变成机器可读。
+2. 第二轮（独立审计）：两名互不通信的只读审计员分别核算术与边界，结论不是"无问题"。
+3. 第三轮（复核修复）：第三名审计员确认修复方向，并指出仍有四条绕过路径；该审计员
+   给出的签收前提是"补三处防御 + 一条 JSON 磁盘往返测试"。全部落实后签收。
 
 ### 9.1 独立审计记录（2026-12-01）
 

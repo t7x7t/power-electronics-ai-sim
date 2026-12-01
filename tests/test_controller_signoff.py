@@ -288,13 +288,16 @@ def test_every_status_has_one_sentence():
 # ---------------------------------------------------------------------------
 
 
-def test_the_report_names_what_a_signoff_still_needs():
+def test_the_report_names_what_a_signoff_still_needs(monkeypatch):
+    # Drive an explicitly unsigned pin: this is about the report of an unsigned
+    # record, not about whether the shipped pin happens to be signed.
+    _install(monkeypatch, _pin({"reviewed": False, "digest": None}))
+
     document = controller_baseline_document()
 
     assert document["schema"] == "pe-sim.controller-baseline.v1"
     assert document["is_evidence"] is False
     assert document["review"]["signed"] is False
-    # Nothing is signed in the shipped tree, so every field is still missing.
     assert document["missing_for_signoff"] == list(CONTROLLER_SIGNOFF_FIELDS)
 
 
@@ -312,10 +315,14 @@ def test_the_cli_prints_the_shipped_state(capsys):
     assert main(["controller-baseline"]) == 0
     text = capsys.readouterr().out
 
-    assert "status: baseline_only" in text
-    assert controller_digest() in text
-    assert "review: none recorded" in text
-    assert "missing:" in text
+    digest = controller_digest()
+    assert digest in text
+    assert f"baseline: {digest}" in text
+    # Whichever state the pin is in, the report must name the digest and say
+    # whether a signature exists.  It must never print a digest it did not just
+    # compute from this checkout.
+    assert "status: " in text
+    assert "review: " in text
 
 
 def test_the_cli_envelope_carries_the_digest_and_no_verdict(capsys):
