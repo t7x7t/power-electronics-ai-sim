@@ -314,9 +314,16 @@ def parse_capability_document(document: Any) -> CapabilityAnalysisPlan:
         if "controller" in value:
             controller = _parse_controller(value["controller"])
     elif "controller" in value:
+        # Naming the field that *does* belong here saves a round trip: the
+        # rejection has to say what to write instead, not only what not to.
+        alternative = (
+            "the measured source and port go in the 'impedance' block"
+            if kind == "impedance"
+            else "a loss analysis declares no controller; describe the operating point instead"
+        )
         raise CapabilityAnalysisError(
             "invalid_document",
-            f"kind {kind!r} must not declare a controller block",
+            f"kind {kind!r} must not declare a controller block; {alternative}",
         )
 
     if kind == "impedance":
@@ -326,9 +333,14 @@ def parse_capability_document(document: Any) -> CapabilityAnalysisPlan:
             )
         impedance = _parse_impedance(value["impedance"])
     elif "impedance" in value:
+        alternative = (
+            "a loop-gain analysis describes the loop in the 'controller' block"
+            if kind == "ac"
+            else "a loss analysis reports dissipation, not a port impedance"
+        )
         raise CapabilityAnalysisError(
             "invalid_document",
-            f"kind {kind!r} must not declare an impedance block",
+            f"kind {kind!r} must not declare an impedance block; {alternative}",
         )
 
     output_dir: str | None = None

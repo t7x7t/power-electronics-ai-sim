@@ -242,6 +242,20 @@ def test_kind_specific_blocks_are_rejected():
         parse_capability_document(document)
 
 
+def test_a_rejected_block_names_the_field_to_use_instead():
+    document = _impedance_document()
+    document["controller"] = {"id": "type2", "config": {}}
+
+    with pytest.raises(CapabilityAnalysisError) as raised:
+        parse_capability_document(document)
+
+    message = str(raised.value)
+    # "must not declare" alone makes the caller guess; the rejection has to be
+    # actionable for an agent that only reads the message.
+    assert "must not declare a controller block" in message
+    assert "'impedance' block" in message
+
+
 def test_controller_is_optional_for_ac():
     document = _ac_document()
     document.pop("controller")

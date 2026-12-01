@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -340,6 +341,30 @@ def test_settling_time_without_a_recorded_step_counts_from_the_trace_start(
     assert entry["since"] == SETTLED_SINCE_TRACE_START
     assert entry["since_time_s"] == 0.0
     assert entry["value"] == pytest.approx(3e-4)
+
+
+def test_a_step_instant_one_ulp_off_the_settling_sample_is_still_the_origin(
+    tmp_path,
+):
+    run = _write_package(
+        tmp_path,
+        run_id="settling-ulp",
+        samples=_rows([0.0, 0.5, 0.5, 1.0]),
+        input_schedule=[
+            # The same physical moment as the last sample, recorded through a
+            # different code path and therefore one unit in the last place
+            # later.
+            {"time_s": math.nextafter(3e-4, math.inf), "vref": 1.0}
+        ],
+    )
+
+    entry = build_summary_metrics(run)["metrics"]["settling_time_s"]
+
+    # Exact ordering would decide the step came *after* the response settled,
+    # move the origin back to the trace start, and report 3e-4 instead of 0.
+    assert entry["since"] == SETTLED_SINCE_SCHEDULE_STEP
+    assert entry["since_time_s"] == pytest.approx(3e-4)
+    assert entry["value"] == pytest.approx(0.0)
 
 
 def test_settling_time_records_its_band_and_reference(tmp_path):

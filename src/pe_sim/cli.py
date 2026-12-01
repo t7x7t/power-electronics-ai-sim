@@ -781,8 +781,27 @@ def _validate_run_document(document: dict[str, Any]) -> None:
     validate_document(document)
 
 
+class _RejectionParser(argparse.ArgumentParser):
+    """Answer unusable arguments with the shared rejection envelope.
+
+    ``docs/45`` section 2 says every CLI refusal prints exactly one JSON object
+    on stdout and lists ``USAGE`` among the allowed ``status`` values.  An
+    unrecognized flag is a refusal, but argparse's own ``error()`` writes an
+    English usage block to stderr and exits, which a script cannot branch on.
+    Keeping the exit code (``2``) and replacing the payload fulfils the contract
+    without changing what a human sees for ``--help``.
+
+    ``add_subparsers`` defaults ``parser_class`` to ``type(self)``, so this one
+    override covers every subcommand, including ones created lazily later.
+    """
+
+    def error(self, message: str) -> None:  # noqa: D102 - inherited behaviour
+        _emit_rejection("USAGE", "invalid_request", message)
+        raise SystemExit(2)
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Auditable power-electronics simulation runtime")
+    parser = _RejectionParser(description="Auditable power-electronics simulation runtime")
     parser.add_argument("--version", action="version", version=__version__)
     sub = parser.add_subparsers(dest="command")
     run = sub.add_parser("run", help="run an experiment from JSON config")

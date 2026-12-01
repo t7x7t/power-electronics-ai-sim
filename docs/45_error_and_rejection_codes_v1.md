@@ -39,6 +39,10 @@ Rules:
   `FORMAL_COMPARISON_REJECTED`, `RUN_INSPECTION_REJECTED`,
   `UNKNOWN_BACKEND`, `USAGE`), so existing consumers keep working.
 - Exit code remains `2`. No package is created.
+- An unusable argument list — an unknown flag, a missing value, a bad choice —
+  is refused the same way, with `status: "USAGE"` and
+  `error_code: "invalid_request"`, so a script never has to parse argparse's
+  usage text. `--help` is not a refusal and keeps its normal exit code.
 - A run outcome is **not** a rejection: `INCOMPLETE` is exit `1` and has a
   `pe-sim.run-result.v1` payload.
 

@@ -67,6 +67,18 @@ The computed coefficients are recorded in the controller identity, so a run
 states the exact discrete law it executed. `biquad` exposes the coefficients
 directly for users who design them elsewhere.
 
+**`gain` is in duty per volt per second, applied to the raw voltage error.**
+`x` is `vref - measurement` in volts and `y` feeds the normalized duty
+actuator, so `K` carries the whole loop gain — there is no implicit modulator
+or reference scaling. A compensator designed against a different normalization
+(for example one whose `K` already absorbs `Vref/Vin`, or one quoted against a
+unit-feedback error `e/Vref`) must be re-scaled before its constants are
+copied in; the same numbers pasted unchanged usually produce a low or negative
+phase margin. `pe-sim capability` with `kind: "ac"` is the check: run the
+design through the kernel's own plant model and read `phase_margin_deg`
+before trusting a translated constant set. The recorded coefficients in the
+controller identity are the authority for what actually ran.
+
 Output limits are optional and paired. When the output saturates, the delay line
 stores the applied (clamped) output, so the compensator's memory cannot keep
 accumulating an action the actuator never applied.

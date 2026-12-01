@@ -129,6 +129,21 @@ def test_unknown_backend_is_a_typed_rejection(capsys):
     assert payload["error_code"] == "unknown_backend"
 
 
+def test_an_unusable_flag_is_a_usage_rejection_not_an_argparse_dump(capsys):
+    # ``capabilities`` prints JSON unconditionally, so ``--json`` is not a flag
+    # it accepts.  The refusal still has to be the documented envelope: a
+    # script cannot branch on argparse's English usage block.
+    with pytest.raises(SystemExit) as raised:
+        cli.main(["capabilities", "--json"])
+
+    assert raised.value.code == 2
+    payload = _payload(capsys)
+    assert payload["schema"] == REJECTION_SCHEMA
+    assert payload["status"] == "USAGE"
+    assert payload["error_code"] == "invalid_request"
+    assert "--json" in payload["error"]
+
+
 def test_missing_run_package_is_run_inspection_rejected(tmp_path, capsys):
     assert cli.main(["inspect-run", str(tmp_path / "missing")]) == 2
     payload = _payload(capsys)

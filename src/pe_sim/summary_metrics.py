@@ -82,6 +82,16 @@ REFERENCE_NOT_RECORDED = "reference_not_recorded"
 SETTLED_SINCE_TRACE_START = "trace_start"
 SETTLED_SINCE_SCHEDULE_STEP = "input_schedule_last_step"
 
+#: Relative tolerance for comparing two recorded instants.
+#:
+#: A schedule instant and a sample timestamp arrive through different code
+#: paths, so the same physical moment can differ by one unit in the last place
+#: (``0.003`` against ``0.0029999999999999996``).  Comparing them exactly would
+#: decide that the step comes *after* the response settled, move the origin of
+#: ``settling_time_s`` back to the trace start, and inflate the number by the
+#: whole lead-in.
+_INSTANT_TOLERANCE = 1e-9
+
 #: Stable reason tokens for an unmeasurable metric.
 NEVER_SETTLED = "never_settled"
 STEADY_STATE_WINDOW_NOT_RECORDED = "steady_state_window_not_recorded"
@@ -180,15 +190,25 @@ def _last_step_time(config: Mapping[str, Any], times: list[float]) -> float | No
     if not isinstance(schedule, list) or not schedule or not times:
         return None
     start, end = times[0], times[-1]
-    recorded = [
-        instant
-        for instant in (
-            _finite(entry.get("time_s"))
-            for entry in schedule
-            if isinstance(entry, Mapping)
-        )
-        if instant is not None and start <= instant <= end
-    ]
+    recorded: list[float] = []
+    for entry in schedule:
+        if not isinstance(entry, Mapping):
+            continue
+        instant = _finite(entry.get("time_s"))
+        if instant is None:
+            continue
+        # The window bounds are compared with the same tolerance the origin
+        # comparison uses: a schedule instant recorded one ULP outside the
+        # first or last sample is the same moment, not a different one.
+        if instant < start and not math.isclose(
+            instant, start, rel_tol=_INSTANT_TOLERANCE, abs_tol=0.0
+        ):
+            continue
+        if instant > end and not math.isclose(
+            instant, end, rel_tol=_INSTANT_TOLERANCE, abs_tol=0.0
+        ):
+            continue
+        recorded.append(instant)
     return max(recorded) if recorded else None
 
 
@@ -296,8 +316,13 @@ def _settling_time(
     else:
         settled_at = times[last_outside + 1]
 
-    if step_time is not None and times[0] <= step_time <= settled_at:
-        origin, since = step_time, SETTLED_SINCE_SCHEDULE_STEP
+    if step_time is not None and (
+        step_time <= settled_at
+        or math.isclose(step_time, settled_at, rel_tol=_INSTANT_TOLERANCE, abs_tol=0.0)
+    ):
+        # ``min`` because the same instant can be recorded one ULP apart; the
+        # origin must never be later than the sample it is subtracted from.
+        origin, since = min(step_time, settled_at), SETTLED_SINCE_SCHEDULE_STEP
     else:
         origin, since = times[0], SETTLED_SINCE_TRACE_START
     entry["value"] = settled_at - origin

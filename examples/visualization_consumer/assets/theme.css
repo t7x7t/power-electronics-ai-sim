@@ -169,6 +169,12 @@
 
 .panel-body {
   padding: 0.75rem 0.9rem;
+  /* A table with real output names and units is wider than a narrow window.
+     ``.panel`` clips for its rounded corners, so without this the right-hand
+     columns would simply disappear while the DOM still holds them: measured
+     at a 640 px viewport the table is 595 px inside a 581 px body.  Scrolling
+     keeps every recorded value reachable at any width. */
+  overflow-x: auto;
 }
 
 .kv {
@@ -218,6 +224,9 @@
 .num {
   text-align: right;
   font-variant-numeric: tabular-nums;
+  /* A number and its unit are one reading; wrapping "12 V" across lines in a
+     squeezed column is how a value starts to look like a different value. */
+  white-space: nowrap;
 }
 
 .mono {
