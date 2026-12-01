@@ -992,14 +992,22 @@ def main(argv: list[str] | None = None) -> int:
     parameter_view.add_argument("--compact", action="store_true", help="emit single-line JSON")
     change_set = sub.add_parser(
         "change-set",
-        help="compare the recorded configuration of two run directories",
+        help=(
+            "compare the recorded configuration of two run directories, or pair "
+            "the newest earlier run of the same experiment automatically"
+        ),
     )
     change_set.add_argument("new_run_dir", type=Path, help="the run to describe (the 'to' side)")
     change_set.add_argument(
         "--previous",
         type=Path,
-        required=True,
-        help="the run to compare against (the 'from' side)",
+        default=None,
+        help=(
+            "the run to compare against (the 'from' side); when omitted, the newest "
+            "strictly earlier run recording the same experiment_id is used, searched "
+            "only among the sibling directories of new_run_dir - never by name or by "
+            "resemblance"
+        ),
     )
     change_set.add_argument(
         "--json",

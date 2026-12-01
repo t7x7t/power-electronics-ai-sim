@@ -33,6 +33,7 @@ from .runner.lifecycle import LifecycleStateMachine
 from .runner.policies import RunOptions
 from .applicability import ApplicabilityError, ApplicabilityPolicy, ModelEnvelopePlugin
 from .identity import CONTRADICTED_VERIFICATION_STATUSES, verify_adapter_identity
+from .identity import CONTROLLER_STATUS_MEANINGS, controller_baseline
 from .jsonutil import json_safe
 from .run_events import (
     EVENT_RUN_FINISHED,
@@ -1775,6 +1776,40 @@ def _require_formal_evidence(spec: ExperimentSpec, worktree: Any, git: Any, plan
             "formal comparison requires a kernel-verified plant implementation; "
             f"adapter verification is {verification.get('status')!r}"
             + (f": {detail}" if detail else "")
+        )
+    # The controller sources carry no per-adapter review status; their sign-off
+    # lives in the controller baseline pin and is bound to a module digest.  A
+    # status of anything but ``reviewed`` means the code in this checkout is not
+    # the code a human signed, so a formal comparison would attribute its
+    # numbers to a controller nobody reviewed.  This is a module-level check:
+    # it says nothing about a controller supplied from outside the package.
+    controller_state = controller_baseline()
+    controller_status = str(controller_state.get("status"))
+    if controller_status != "reviewed":
+        controller_meaning = CONTROLLER_STATUS_MEANINGS.get(
+            controller_status, "unknown controller baseline status"
+        )
+        controller_detail = ""
+        if controller_status == "drift":
+            controller_detail = (
+                "; the sources hash to "
+                f"{controller_state.get('implementation_sha256')}, but the "
+                "recorded baseline is "
+                f"{controller_state.get('baseline_sha256')}, so any sign-off "
+                "covers the baseline rather than this code"
+            )
+        elif controller_status == "review_stale":
+            controller_detail = (
+                "; the signed digest "
+                f"{controller_state.get('reviewed_digest')} is not the digest of "
+                "the sources in this checkout "
+                f"({controller_state.get('implementation_sha256')})"
+            )
+        raise ValueError(
+            "formal comparison requires signed-off controller sources; "
+            f"controller status is {controller_status!r} ({controller_meaning})"
+            f"{controller_detail}; run 'pe-sim controller-baseline' to see the "
+            "recorded state"
         )
     if str(environment.get("status")) != "known":
         raise ValueError("formal comparison requires known environment provenance")

@@ -28,6 +28,9 @@
 
 - `--mode formal_comparison` 在创建运行目录前拒绝 dirty/unknown 工作树，并拒绝
   `implementation.review.status == "unreviewed"` 的参考适配器；
+- `--mode formal_comparison` 在创建运行目录前要求内置控制器源码的签收状态为
+  `reviewed`；`not_pinned` / `drift` / `review_scope_invalid` / `review_stale` /
+  `baseline_only` 全部拒绝，并提示 `pe-sim controller-baseline`（`docs/75` §10）；
 - `reviewed_identities.json` 固定已评审的求解路径指纹。任何电路构建、进程执行、
   求解设置或波形解析代码变更都会改变指纹，并由测试强制要求更新评审记录；
 - `pe-sim inspect-run` 重新校验 Manifest/包摘要、产物索引、发布标记、采样单调性
@@ -106,10 +109,36 @@
 执行命令与环境
 测试/仿真结果
 Manifest 或产物路径
-状态与证据等级
+结论与 claim
 失败、限制和未完成项
 是否需要人工批准
 ```
+
+“结论与 claim”一栏的写法：
+
+1. 结论：逐字抄 `pe-sim inspect-run` 或 `pe-sim run-summary` 输出里的
+   `claim.conclusion`，不改写、不翻译、不换同义词。
+2. 原因：同时抄 `claim.narrowed_by`；非空时逐条转述每条原因，为空才写“无”
+   （`run-summary` 文本输出里是 `claim narrowed by:` 列表）。
+3. 无包：没有运行包时只写 `no_claim`，并写明原因。输出只有 `claim_reason`
+   时，一样按 `no_claim` 处理，并抄下该原因。
+
+结论词只有四个：`no_claim` / `exploratory` / `bounded` / `comparison_eligible`；
+梯子与推导见 `docs/51_claim_conclusion_v1.md`。
+
+### 5.1 结论的三条禁止
+
+- **无包不判**：没有运行包时，不得给出任何数值、趋势或“通过/不通过”结论；
+  此时结论只能是 `no_claim`，并写明原因。
+- **不越级**：不得给出强于 `claim.conclusion` 的结论。“看起来收敛”“基本一致”
+  “误差可接受”这类措辞都算结论，同样受此约束。
+- **不改写原因**：不得改写 `narrowed_by` 的语义，也不得只引用结论而不引用原因。
+
+### 5.2 结论判定的唯一出口
+
+需要机器校验某个结论是否成立时，把该结论写进 `pe-sim.acceptance-spec.v1` 的
+`requirements.claim_conclusion`，用 `pe-sim check-acceptance` 判定
+（`docs/73_acceptance_targets_v1.md`）。不要自建第二套判定。
 
 ## 6. 可选学习/适配隔离
 

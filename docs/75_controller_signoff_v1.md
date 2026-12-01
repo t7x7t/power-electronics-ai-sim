@@ -189,6 +189,9 @@ pe-sim controller-baseline [--json]
 - **不覆盖"校验发生在什么时候"。** `spec_validation` 在控制器注册表为空时跳过控制器
   词表检查，而 `run` 路径只装载内置**装置**：全新进程里未知 `controller_id` 是在构造
   装置之后、构造控制器时被拒的。整体仍 fail closed，但拒绝点比文档描述的要晚。
+- **不覆盖第三方控制器。** §10 的 formal 门禁只读模块级摘要，而摘要只覆盖三个内置
+  控制器源文件（§3）：第三方控制器不在摘要内，`formal_comparison` 不会因它而被拒，
+  也不会验证它的源码。
 
 ## 9. 交付记录（2026-12-01）
 
@@ -257,28 +260,58 @@ pe-sim controller-baseline [--json]
 `pi`/`pid` 算术不在摘要内、包装器未接线、整段运行路由不驱动内置控制器、控制器词表
 校验点靠后。这些都不是本次签收能覆盖的，也不应被记为已解决。
 
-## 10. formal 门禁评估（结论：暂不实施）
+## 10. formal 门禁（已实施，2026-12-01）
 
-目标：让 `formal_comparison` 拒绝 `drift` / `baseline_only` / `review_stale` 的控制器。
+目标：让 `formal_comparison` 拒绝未签收的控制器源码。
 
-**为什么现在不做**：
+### 10.1 实施内容
 
-1. **会造成立即的全链路不可用。** `scripts/generate_formal_demos.py` 要求生成物
-   `run_mode == "formal_comparison"`，`scripts/release_check.ps1` 同样要求存在这样的
-   包；`docs/29` 的本地发布检查也跑正式模式。在没有人签收之前开启门禁，发布链会
-   在第一步就停住——那个后果比"未评审"本身更大。
-2. **改的是冻结面。** 判定点有两个：`runtime._require_formal_evidence`（第 1746 行）
-   与 `runtime._derive_evidence_level`（第 1559 行）。两者都在 `runtime.py` 里，
-   改动需要所有者批准，并且要先处理既有正式场景测试的预期（9 处显式构造
-   `formal_comparison` 的调用点，分布在 7 个测试文件）。
-3. **会顺带禁掉第三方控制器。** pin 里没有按控制器 id 的条目，第三方控制器永远落在
-   "未评审"上。在做出按 id 的 pin 形状之前，门禁等于"禁止第三方控制器进正式比较"，
-   那是一个比控制器签收大得多的决定。
+- **判定点只有一个**：`runtime._require_formal_evidence()`。它在 Plant verification
+  检查之后、`environment` 检查之前读 `identity.controller_baseline()`；
+  `status != "reviewed"` 即抛 `ValueError`。拒绝信息以
+  `formal comparison requires signed-off controller sources` 开头，含实际状态值、
+  `identity.CONTROLLER_STATUS_MEANINGS` 对该状态的同一句解释，并指向
+  `pe-sim controller-baseline`；`drift` 与 `review_stale` 还会带出两个摘要，读者
+  可直接看出"控制器源码与签收/记录的摘要不一致"。
+- **拒绝发生在创建运行目录之前**：门禁在 `Runner.run` 的 preflight 阶段（`ArtifactWriter`
+  构造之前）执行，而运行根目录是 `ArtifactWriter.__init__` 创建的。
+- **拒绝**：`not_pinned`、`drift`、`review_scope_invalid`、`review_stale`、
+  `baseline_only`，以及摘要算不出来时的 `unavailable`。
+- **不拒绝**：`reviewed`；`exploratory` 运行完全不受影响；`pi`/`pid` 的算术仍不在
+  摘要内（§3）；第三方控制器不在摘要内（§8），因此既不会被拒也不会被验证。
+- **未改 `runtime._derive_evidence_level()`**：不存在第二条到达 `comparable` 的路径。
+  `Runner.run` 是唯一入口（`run_experiment` 直接转调，CLI 的 `run` / `demo` / `study`
+  都经它进入），formal 下 preflight 先于证据等级取值；whole-run 分支在
+  `whole_run_route` 里直接拒绝 formal，它的证据等级调用永远看不到 formal。
+  可选的纵深防御未实施。
 
-**开启的前置条件**（按顺序）：
+### 10.2 已知边界
 
-1. 本文件的签收记录落到 `reviewed`；
-2. 决定第三方控制器在正式模式下的处置（按 id pin，或显式豁免通道）；
-3. 所有者批准修改 `runtime.py` 的两处判定；
-4. 同期更新 `scripts/generate_formal_demos.py` / `release_check.ps1` 的失败文案，
-   让"未评审控制器"成为一条可执行的提示，而不是一条无法完成的发布检查。
+- 摘要是模块级的、只覆盖三个内置控制器源文件（§3）。门禁回答"当前检出是否处于已
+  签收状态"，不回答"哪个 run 由哪版控制器产生"——run 包不含控制器源码摘要（§8）。
+- CLI 层：新的 `ValueError` 与既有 6 条 formal 证据拒绝走同一条兜底路径，
+  `error_code` 为 `invalid_request`、`status` 为 `CONFIG_REJECTED`。这是既有行为；
+  本次不新增也不改动词表，客户端应读 `error` 文本，不要只按 `error_code` 分支。
+- 既有 formal 场景的调用点已逐一核对：真正走到本门禁的只有 3 处
+  （`test_route_capabilities.py` 的 cap 表测试、`test_adapter_verification.py` 的
+  两条），在已签收的检出上全部通过；其余调用点都在更早的拒绝点或根本不运行。
+
+### 10.3 前置条件状态
+
+| # | 前置条件 | 状态 |
+| --- | --- | --- |
+| 1 | 签收记录落到 `reviewed` | **已完成**（§9） |
+| 2 | 第三方控制器在正式模式下的处置 | **仍未决定**；本门禁不依赖它，因为摘要不覆盖第三方控制器（§8） |
+| 3 | 所有者批准修改 `runtime.py` 的判定 | **已批准并实施**，只改 `_require_formal_evidence`；`_derive_evidence_level` 经调用路径检查后判定不需要改（10.1） |
+| 4 | 更新脚本失败文案 | **现状：无需修改**。`generate_formal_demos.py` 在 CLI 非零退出时把 stdout/stderr 原样带入异常，新拒绝文本因此已经可见；`release_check.ps1` 只校验外部传入的正式包，自己**不运行** formal |
+
+### 10.4 与旧评估的差异（保留记录）
+
+原 §10 的结论是"暂不实施"，三条理由的现状：
+
+1. "会造成立即的全链路不可用"——**已消失**：pin 已签收（§9），本检出的 formal 运行与
+   `generate_formal_demos.py` 照常通过。
+2. "改的是冻结面，需要批准"——**已批准**，且判定点只有一处。
+3. "会顺带禁掉第三方控制器"——**不成立**：第三方控制器不会改变
+   `controller_baseline()` 的模块级摘要，所以门禁既不误杀它，也不保护它。按 id 的 pin
+   形状仍是一个独立的、尚未做出的决定。

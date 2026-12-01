@@ -41,8 +41,9 @@
    - `components`：`{added[], removed[], changed[{component_id, changed_fields[]}]}`（结构来源优先用 `TopologyDescriptor`；不可用时置 `null` 并给 `reason`）；
    - `nets`：`{added[], removed[]}`；
    - `schedule`：`{changed, events_before, events_after}`；
+   - `pairing`：`{rule, search_root, candidates_examined, candidates_unreadable, selected_run_id, reason}`，说明 `from` 侧是显式给的还是自动配对的（见第 3 条）；
    - `unsupported: null | {reason}`。
-3. CLI：`pe-sim change-set <new_run_dir> --previous <previous_run_dir> [--json]`。
+3. CLI：`pe-sim change-set <new_run_dir> [--previous <previous_run_dir>] [--json]`；省略 `--previous` 时只在 `<new_run_dir>` 的父目录里按同一 `experiment_id` + 严格更早的 `created_at` 自动配对，并列即拒绝，绝不按目录名猜。
 4. 登记：`pe-sim.change-set.v1` 进 `docs/68` 与 `tests/test_full_module_scan.py::SCHEMAS`。
 
 **验收（机械）**
@@ -169,6 +170,7 @@ python -m pytest -q tests/test_full_module_scan.py
 python -m pytest -q --basetemp .tmp\pytest-backend
 pe-sim run-summary .\runs\demo-buck --json
 pe-sim change-set .\runs\demo-boost --previous .\runs\demo-buck --json
+pe-sim change-set .\runs\demo-boost --json
 ```
 
 手工三条：
@@ -191,7 +193,7 @@ pe-sim change-set .\runs\demo-boost --previous .\runs\demo-buck --json
 
 | 阶段 | 交付 | 命令 / 信封 | 测试 |
 | --- | --- | --- | --- |
-| A1（G1） | `src/pe_sim/change_set.py` | `pe-sim change-set <new> --previous <old> [--json]` / `pe-sim.change-set.v1` | `tests/test_change_set.py` |
+| A1（G1） | `src/pe_sim/change_set.py` | `pe-sim change-set <new> [--previous <old>] [--json]` / `pe-sim.change-set.v1` | `tests/test_change_set.py` |
 | A2（G2/G3/G4/G5 的读侧） | `src/pe_sim/run_summary.py` | `pe-sim run-summary <run> [--spec PATH] [--json]` / `pe-sim.run-summary.v1` | `tests/test_run_summary.py` |
 | B1 | `src/pe_sim/spec_check.py` | `pe-sim check-acceptance <spec> --run <run> [--json]` / `pe-sim.acceptance-spec.v1` + `pe-sim.acceptance-check.v1`；退出码 `0/1/3/2` | `tests/test_spec_check.py` |
 | B2 | `src/pe_sim/sampling.py` | `run-summary.sampling` / `analysis_match` | 同上 |

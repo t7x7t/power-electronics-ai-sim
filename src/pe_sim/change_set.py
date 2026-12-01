@@ -14,7 +14,11 @@ solver.  This module turns that comparison into one envelope
 - ``unclassified[]``: every differing top-level key this module does not
   classify, so no difference is ever dropped silently;
 - ``unsupported``: a reason instead of an empty diff when either side did not
-  record a configuration at all.
+  record a configuration at all;
+- ``pairing``: how the ``from`` side was chosen - explicitly, or by the one
+  rule this module may apply on its own (the most recent strictly earlier
+  sibling run recording the same ``experiment_id``; a tie is refused, never
+  broken by directory name).
 
 What this module does **not** do:
 
@@ -31,13 +35,18 @@ What this module does **not** do:
   reported as ``unsupported``/``null`` with a reason, and an unknown value is
   never filled with ``0`` or ``1``;
 - it does **not** require ``manifest.json``; run identity is copied from the
-  snapshot first and only read from the manifest when the snapshot lacks it.
+  snapshot first and only read from the manifest when the snapshot lacks it;
+- it does **not** search a configured runs root (``run_store.discovery_root``)
+  when ``previous_run_dir`` is omitted: the scan stays inside
+  ``new_run_dir``'s parent, so the answer depends only on the path the caller
+  named, not on ``PE_SIM_RUNS_ROOT`` or the working directory.
 """
 
 from __future__ import annotations
 
 import json
 import math
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -197,6 +206,141 @@ def _side_identity(run_dir: Path, snapshot: Any) -> dict[str, Any]:
                 manifest.get("experiment_id")
             )
     return identity
+
+
+# ---------------------------------------------------------------------------
+# Pairing the ``from`` side
+# ---------------------------------------------------------------------------
+
+#: The timestamp format ``runtime._build_run_manifest`` writes, in UTC.
+_CREATED_AT_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def _created_at(run_dir: Path) -> tuple[datetime | None, str | None]:
+    """Return ``manifest.json``'s ``created_at``, or why it cannot be used.
+
+    The manifest is the only document that records when a run was created, so a
+    timestamp recorded anywhere else is not consulted: ordering two runs by two
+    different clocks would be a guess.
+    """
+
+    manifest, problem = _read_json(run_dir / _MANIFEST)
+    if problem is not None:
+        return None, problem
+    if not isinstance(manifest, Mapping):
+        return None, "not_an_object"
+    recorded = _text(manifest.get("created_at"))
+    if recorded is None:
+        return None, "missing"
+    try:
+        return datetime.strptime(recorded, _CREATED_AT_FORMAT), None
+    except ValueError:
+        return None, "unparseable"
+
+
+def _explicit_pairing() -> dict[str, Any]:
+    """The block for a caller-supplied ``--previous``: nothing was searched."""
+
+    return {
+        "rule": "explicit",
+        "search_root": None,
+        "candidates_examined": 0,
+        "candidates_unreadable": 0,
+        "selected_run_id": None,
+        "reason": None,
+    }
+
+
+def _auto_previous(new_dir: Path, new_snapshot: Any) -> tuple[Path, dict[str, Any]]:
+    """Find the newest strictly earlier sibling run of the same experiment.
+
+    One level only: ``new_dir.parent`` is enumerated, ``new_dir`` itself is
+    skipped, and nothing is read from a configured runs root
+    (``run_store.discovery_root``) - the answer depends only on the path the
+    caller named, never on the process environment.
+
+    A candidate is a child directory whose recorded configuration is readable
+    and whose ``experiment_id`` equals the new run's.  It is *selected* only
+    when its ``created_at`` is parseable and strictly earlier.  The newest such
+    candidate wins; if two share the newest timestamp the pairing is refused,
+    because a directory name is not a recorded fact and picking one would be a
+    guess.
+    """
+
+    experiment_id = _side_identity(new_dir, new_snapshot)["experiment_id"]
+    if experiment_id is None:
+        raise ChangeSetError(
+            "the new run records no experiment_id, so an earlier run cannot be "
+            f"matched in {new_dir.parent}; pass --previous explicitly"
+        )
+    new_created_at, new_problem = _created_at(new_dir)
+    if new_created_at is None:
+        raise ChangeSetError(
+            "the new run has no usable manifest.json created_at "
+            f"({new_problem}), so earlier runs cannot be ordered by time; "
+            "pass --previous explicitly"
+        )
+
+    root = new_dir.parent
+    try:
+        entries = sorted(root.iterdir(), key=lambda entry: entry.name)
+    except OSError as exc:
+        raise ChangeSetError(
+            f"cannot list {root} to look for an earlier run ({exc}); "
+            "pass --previous explicitly"
+        ) from exc
+
+    examined = 0
+    unreadable = 0
+    earlier: list[tuple[datetime, str, Path, Any]] = []
+    for child in entries:
+        if child == new_dir or not child.is_dir():
+            continue
+        snapshot, problem = _load_snapshot(child)
+        if problem is not None:
+            unreadable += 1
+            continue
+        candidate_experiment = _side_identity(child, snapshot)["experiment_id"]
+        if candidate_experiment is None:
+            unreadable += 1
+            continue
+        if candidate_experiment != experiment_id:
+            continue
+        # Same experiment and readable: this is a candidate even when its
+        # created_at turns out to be unusable, so the count tells the whole
+        # story of what was looked at.
+        examined += 1
+        created_at, _ = _created_at(child)
+        if created_at is None or not created_at < new_created_at:
+            continue
+        earlier.append((created_at, child.name, child, snapshot))
+
+    if not earlier:
+        raise ChangeSetError(
+            f"no earlier run of experiment '{experiment_id}' was found under "
+            f"{root}; pass --previous explicitly"
+        )
+
+    newest = max(entry[0] for entry in earlier)
+    winners = [entry for entry in earlier if entry[0] == newest]
+    if len(winners) > 1:
+        listed = ", ".join(entry[1] for entry in winners)
+        raise ChangeSetError(
+            f"{len(winners)} runs of experiment '{experiment_id}' share the latest "
+            f"earlier created_at {newest.strftime(_CREATED_AT_FORMAT)} under {root}: "
+            f"{listed}; the choice is ambiguous, so pass --previous explicitly"
+        )
+
+    _, _, selected_dir, selected_snapshot = winners[0]
+    pairing: dict[str, Any] = {
+        "rule": "auto_previous_same_experiment",
+        "search_root": str(root),
+        "candidates_examined": examined,
+        "candidates_unreadable": unreadable,
+        "selected_run_id": _side_identity(selected_dir, selected_snapshot)["run_id"],
+        "reason": f"the most recent earlier run of the same experiment under {root}",
+    }
+    return selected_dir, pairing
 
 
 # ---------------------------------------------------------------------------
@@ -411,11 +555,18 @@ def _net_diff(previous: TopologyDescriptor, new: TopologyDescriptor) -> dict[str
 # ---------------------------------------------------------------------------
 
 
-def build_change_set(new_run_dir: str | Path, previous_run_dir: str | Path) -> dict[str, Any]:
+def build_change_set(
+    new_run_dir: str | Path, previous_run_dir: str | Path | None = None
+) -> dict[str, Any]:
     """Compare the recorded configuration of two run directories.
 
     ``previous_run_dir`` is the ``from`` side and ``new_run_dir`` the ``to``
-    side.  The function only reads; neither directory is opened for writing.
+    side.  When ``previous_run_dir`` is ``None`` the ``from`` side is the one
+    run this module is willing to find on its own: the most recent strictly
+    earlier sibling directory of ``new_run_dir`` that records the same
+    ``experiment_id``.  The search never leaves ``new_run_dir``'s parent, and a
+    tie for "most recent" is refused instead of broken by directory name.
+    The function only reads; neither directory is opened for writing.
     A run path that is not a directory raises :class:`ChangeSetError`; any
     missing *document* inside an existing directory is reported through
     ``unsupported`` instead, because a package without a recorded
@@ -423,9 +574,13 @@ def build_change_set(new_run_dir: str | Path, previous_run_dir: str | Path) -> d
     """
 
     new_dir = _directory(new_run_dir, "new")
-    previous_dir = _directory(previous_run_dir, "previous")
-
     new_snapshot, new_problem = _load_snapshot(new_dir)
+    if previous_run_dir is None:
+        previous_dir, pairing = _auto_previous(new_dir, new_snapshot)
+    else:
+        previous_dir = _directory(previous_run_dir, "previous")
+        pairing = _explicit_pairing()
+
     previous_snapshot, previous_problem = _load_snapshot(previous_dir)
 
     problems: list[str] = []
@@ -469,6 +624,7 @@ def build_change_set(new_run_dir: str | Path, previous_run_dir: str | Path) -> d
         "is_evidence": False,
         "from": _side_identity(previous_dir, previous_snapshot),
         "to": _side_identity(new_dir, new_snapshot),
+        "pairing": pairing,
         "compared_keys": compared_keys,
         "parameters": parameters,
         "components": components,
@@ -509,11 +665,24 @@ def _side_text(side: Mapping[str, Any]) -> str:
     )
 
 
+def _pairing_text(document: Mapping[str, Any]) -> str:
+    """Name the pairing rule, without inventing one for an older envelope."""
+
+    pairing = document.get("pairing")
+    rule = pairing.get("rule") if isinstance(pairing, Mapping) else None
+    if rule == "explicit":
+        return "pairing: explicit"
+    if rule == "auto_previous_same_experiment":
+        return "pairing: automatic (most recent earlier run of the same experiment)"
+    return "pairing: not recorded"
+
+
 def render_change_set(document: Mapping[str, Any]) -> str:
     """Render the envelope as one short line per fact, for a terminal reader."""
 
     lines: list[str] = [
-        f"from -> to: {_side_text(document['from'])} -> {_side_text(document['to'])}"
+        f"from -> to: {_side_text(document['from'])} -> {_side_text(document['to'])}",
+        _pairing_text(document),
     ]
     unsupported = document.get("unsupported")
     parameters = document.get("parameters") or []

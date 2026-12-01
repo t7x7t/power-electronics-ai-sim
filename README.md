@@ -529,15 +529,19 @@ schedule and config keys, trust level, export eligibility - without importing
 the plant implementations.
 
 To know whether the checkout is ready for a formal comparison before starting
-one, ask about the worktree instead of guessing:
+one, ask instead of guessing:
 
 ```powershell
 pe-sim git-status .
+pe-sim controller-baseline
 ```
 
 `git-status` reports the branch, commit, and working-tree state the same way a
 run records them; it does not modify the repository and does not decide whether
-a run is allowed.
+a run is allowed. Formal comparison also requires the built-in controller
+sources to be signed off: `controller-baseline` prints the recorded status, and
+anything other than `reviewed` refuses the run
+([docs/75](docs/75_controller_signoff_v1.md)).
 
 ## Watching or cancelling a run
 

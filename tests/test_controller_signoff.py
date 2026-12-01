@@ -497,3 +497,164 @@ def test_the_packet_is_reachable_from_the_gap_record():
         "docs/72 §11 is where a reader learns the sign-off is still open; it must "
         "point at the procedure that closes it"
     )
+
+
+# ---------------------------------------------------------------------------
+# Formal comparison reads the controller pin (docs/75 section 10)
+# ---------------------------------------------------------------------------
+
+
+def _formal_evidence_call(controller_manifests: dict[str, object] | None = None):
+    """Call the formal preflight with otherwise complete evidence.
+
+    Everything except the controller sources is held constant, so a failure can
+    only come from the controller pin.  The shapes are the ones
+    ``Runner`` builds: a spec with a seed and real contract hashes, a clean
+    worktree record, a 40-character commit, and known environment provenance.
+    """
+
+    from types import SimpleNamespace
+
+    from pe_sim.contracts import ExperimentSpec, Timebase
+    from pe_sim.default_contracts import default_contract_refs
+    from pe_sim.runtime import _require_formal_evidence
+
+    spec = ExperimentSpec(
+        "controller-gate",
+        "formal",
+        "fake",
+        "pi",
+        Timebase(duration_s=0.001),
+        seed=0,
+        output_dir="runs",
+        contracts=default_contract_refs(),
+    )
+    worktree = SimpleNamespace(status="clean")
+    git = SimpleNamespace(source_commit="a" * 40, working_tree_status="clean")
+    plant = {"hash": "c" * 64, "identity": {"kind": "plant"}}
+    controller = controller_manifests or {
+        "hash": "b" * 64,
+        "identity": {"kind": "controller"},
+    }
+    environment = {"status": "known", "backends": []}
+    return lambda: _require_formal_evidence(
+        spec, worktree, git, plant, controller, environment
+    )
+
+
+def test_a_formal_comparison_requires_a_signed_off_controller_source():
+    call = _formal_evidence_call()
+
+    # The shipped pin is signed, so this proves the gate is a gate and not a
+    # constant refusal.
+    call()
+
+
+@pytest.mark.parametrize(
+    ("document", "status"),
+    [
+        (_pin(_signed(controller_digest()), baseline="0" * 64), "drift"),
+        (_pin(_signed("0" * 64)), "review_stale"),
+        (_pin({"reviewed": False, "digest": None}), "baseline_only"),
+        (_pin(_signed(controller_digest(), scope=["type2"])), "review_scope_invalid"),
+        ({"schema": REVIEW_IDENTITIES_SCHEMA, "backends": {}}, "not_pinned"),
+    ],
+    ids=lambda value: value if isinstance(value, str) else "",
+)
+def test_an_unsigned_controller_source_refuses_a_formal_comparison(
+    monkeypatch, document, status
+):
+    _install(monkeypatch, document)
+
+    with pytest.raises(ValueError) as excinfo:
+        _formal_evidence_call()()
+
+    message = str(excinfo.value)
+    assert message.startswith("formal comparison requires signed-off controller")
+    assert f"'{status}'" in message, (
+        "the message must name the recorded status; a reader has to know whether "
+        "the code drifted, the sign-off went stale, or nobody ever signed"
+    )
+    assert CONTROLLER_STATUS_MEANINGS[status] in message, (
+        "the message must reuse the one sentence that describes this status, "
+        "otherwise two surfaces describe the same state differently"
+    )
+    assert "pe-sim controller-baseline" in message
+
+
+def test_the_drift_message_names_both_digests(monkeypatch):
+    _install(monkeypatch, _pin(_signed(controller_digest()), baseline="0" * 64))
+
+    with pytest.raises(ValueError) as excinfo:
+        _formal_evidence_call()()
+
+    message = str(excinfo.value)
+    assert controller_digest() in message
+    assert "0" * 64 in message
+    assert "covers the baseline rather than this code" in message
+
+
+def test_the_controller_gate_refuses_before_a_run_directory_exists(
+    monkeypatch, tmp_path
+):
+    import subprocess
+
+    from pe_sim.contracts import ExperimentSpec, Timebase
+    from pe_sim.default_contracts import default_contract_refs
+    from pe_sim.runtime import FakePIController, FakePlant, Runner
+
+    def git(*args: str) -> None:
+        subprocess.run(
+            ["git", "-C", str(tmp_path), *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    git("init", "-q")
+    git("config", "user.email", "test@example.invalid")
+    git("config", "user.name", "Test")
+    (tmp_path / "baseline.txt").write_text("baseline", encoding="utf-8")
+    git("add", "baseline.txt")
+    git("commit", "-qm", "baseline")
+    monkeypatch.chdir(tmp_path)
+    _install(monkeypatch, _pin(_signed("0" * 64)))
+
+    spec = ExperimentSpec(
+        "controller-gate",
+        "formal",
+        "fake",
+        "pi",
+        Timebase(duration_s=0.002, control_period_s=0.001),
+        seed=0,
+        contracts=default_contract_refs(),
+        output_dir="runs",
+    )
+    with pytest.raises(ValueError, match="signed-off controller"):
+        Runner().run(spec, FakePlant(), FakePIController(), mode="formal_comparison")
+
+    # The gate sits before ArtifactWriter, which is what creates the run root.
+    assert not (tmp_path / "runs").exists()
+
+
+def test_the_controller_gate_does_not_leak_into_exploratory_runs(
+    monkeypatch, tmp_path
+):
+    from pe_sim.contracts import ExperimentSpec, Timebase
+    from pe_sim.runtime import FakePIController, FakePlant, Runner
+
+    _install(monkeypatch, _pin(_signed("0" * 64)))
+
+    spec = ExperimentSpec(
+        "controller-gate",
+        "exploratory",
+        "fake",
+        "pi",
+        Timebase(duration_s=0.002, control_period_s=0.001),
+        output_dir=str(tmp_path),
+    )
+    result = Runner().run(spec, FakePlant(), FakePIController())
+
+    manifest = json.loads((result.run_dir / "manifest.json").read_text())
+    assert result.status == "QUALIFIED"
+    assert manifest["run_mode"] == "exploratory"

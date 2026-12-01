@@ -52,7 +52,7 @@ def _snapshot(**overrides):
     return document
 
 
-def _write_run(directory: Path, snapshot, *, name="run", indent=None) -> Path:
+def _write_run(directory: Path, snapshot, *, name="run", indent=None, manifest=None) -> Path:
     """Create one run directory holding only the files the caller asked for."""
 
     run_dir = directory / name
@@ -61,7 +61,33 @@ def _write_run(directory: Path, snapshot, *, name="run", indent=None) -> Path:
         (run_dir / "config.snapshot.json").write_text(
             json.dumps(snapshot, sort_keys=True, indent=indent), encoding="utf-8"
         )
+    if manifest is not None:
+        (run_dir / "manifest.json").write_text(
+            json.dumps(manifest, sort_keys=True), encoding="utf-8"
+        )
     return run_dir
+
+
+def _manifest(*, created_at="2026-01-01T00:00:00Z", experiment_id="buck", run_id="run-a"):
+    """A manifest holding only the identity and time fields pairing reads."""
+
+    document = {"experiment_id": experiment_id, "run_id": run_id}
+    if created_at is not None:
+        document["created_at"] = created_at
+    return document
+
+
+def _pairing_run(root: Path, name: str, *, run_id: str, created_at: str, experiment_id="buck"):
+    """One sibling run with the identity and timestamp pairing needs to read."""
+
+    return _write_run(
+        root,
+        _snapshot(run_id=run_id, experiment_id=experiment_id),
+        name=name,
+        manifest=_manifest(
+            created_at=created_at, experiment_id=experiment_id, run_id=run_id
+        ),
+    )
 
 
 def _reverse_keys(value):
@@ -404,3 +430,252 @@ def test_the_default_output_is_a_human_summary(tmp_path, capsys):
     assert "unsupported: none" in text
     # The summary is a reading of the envelope, never a second implementation.
     assert text.strip().endswith("unsupported: none")
+
+
+# ---------------------------------------------------------------------------
+# Pairing the ``from`` side without an explicit --previous
+# ---------------------------------------------------------------------------
+
+
+def test_auto_pairing_selects_the_most_recent_earlier_run_of_the_same_experiment(tmp_path):
+    _pairing_run(tmp_path, "run-old", run_id="run-old", created_at="2026-01-01T00:00:00Z")
+    _pairing_run(tmp_path, "run-prev", run_id="run-prev", created_at="2026-01-02T00:00:00Z")
+    changed = _snapshot(run_id="run-new")
+    changed["plant_config"]["capacitance_f"] = 220e-6
+    new = _write_run(
+        tmp_path,
+        changed,
+        name="run-new",
+        manifest=_manifest(created_at="2026-01-03T00:00:00Z", run_id="run-new"),
+    )
+
+    document = build_change_set(new)
+
+    assert document["from"]["run_id"] == "run-prev"
+    assert document["to"]["run_id"] == "run-new"
+    assert set(document["pairing"]) == {
+        "rule",
+        "search_root",
+        "candidates_examined",
+        "candidates_unreadable",
+        "selected_run_id",
+        "reason",
+    }
+    assert document["pairing"]["rule"] == "auto_previous_same_experiment"
+    assert Path(document["pairing"]["search_root"]) == new.resolve().parent
+    assert document["pairing"]["candidates_examined"] == 2
+    assert document["pairing"]["candidates_unreadable"] == 0
+    assert document["pairing"]["selected_run_id"] == "run-prev"
+    prefix = "the most recent earlier run of the same experiment under "
+    assert document["pairing"]["reason"].startswith(prefix)
+    assert Path(document["pairing"]["reason"][len(prefix):]) == new.resolve().parent
+    # Two calls on the same inputs must produce the same envelope, pairing
+    # included: nothing in the search depends on iteration order or the clock.
+    assert document == build_change_set(new)
+
+
+def test_auto_pairing_ignores_an_earlier_run_of_another_experiment(tmp_path):
+    _pairing_run(
+        tmp_path,
+        "run-boost",
+        run_id="run-boost",
+        created_at="2026-01-02T00:00:00Z",
+        experiment_id="boost",
+    )
+    _pairing_run(tmp_path, "run-prev", run_id="run-prev", created_at="2026-01-01T00:00:00Z")
+    new = _write_run(
+        tmp_path,
+        _snapshot(run_id="run-new"),
+        name="run-new",
+        manifest=_manifest(created_at="2026-01-03T00:00:00Z", run_id="run-new"),
+    )
+
+    document = build_change_set(new)
+
+    assert document["from"]["run_id"] == "run-prev"
+    # A run of another experiment is neither a candidate nor "unreadable".
+    assert document["pairing"]["candidates_examined"] == 1
+    assert document["pairing"]["candidates_unreadable"] == 0
+
+
+def test_auto_pairing_ignores_a_run_created_after_the_new_run(tmp_path):
+    _pairing_run(tmp_path, "run-prev", run_id="run-prev", created_at="2026-01-01T00:00:00Z")
+    _pairing_run(tmp_path, "run-later", run_id="run-later", created_at="2026-01-04T00:00:00Z")
+    new = _write_run(
+        tmp_path,
+        _snapshot(run_id="run-new"),
+        name="run-new",
+        manifest=_manifest(created_at="2026-01-03T00:00:00Z", run_id="run-new"),
+    )
+
+    document = build_change_set(new)
+
+    assert document["from"]["run_id"] == "run-prev"
+    # Both siblings record the same experiment and are readable, so both were
+    # examined; only one is strictly earlier.
+    assert document["pairing"]["candidates_examined"] == 2
+
+
+def test_auto_pairing_without_an_earlier_run_is_refused_with_a_hint(tmp_path, capsys):
+    new = _write_run(
+        tmp_path,
+        _snapshot(run_id="run-new"),
+        name="run-new",
+        manifest=_manifest(created_at="2026-01-01T00:00:00Z", run_id="run-new"),
+    )
+
+    with pytest.raises(ChangeSetError) as excinfo:
+        build_change_set(new)
+    text = str(excinfo.value)
+    assert "no earlier run" in text
+    assert "--previous" in text
+
+    exit_code = main(["change-set", str(new), "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 2
+    assert payload["schema"] == REJECTION_SCHEMA
+    assert payload["status"] == "RUN_INSPECTION_REJECTED"
+    assert payload["error_code"] == "run_inspection_rejected"
+    assert payload["scope"] == "change_set"
+    assert "--previous" in payload["error"]
+
+
+def test_auto_pairing_refuses_a_tie_instead_of_choosing_by_directory_name(tmp_path):
+    _pairing_run(tmp_path, "run-a", run_id="run-a", created_at="2026-01-02T00:00:00Z")
+    _pairing_run(tmp_path, "run-b", run_id="run-b", created_at="2026-01-02T00:00:00Z")
+    new = _write_run(
+        tmp_path,
+        _snapshot(run_id="run-new"),
+        name="run-new",
+        manifest=_manifest(created_at="2026-01-03T00:00:00Z", run_id="run-new"),
+    )
+
+    with pytest.raises(ChangeSetError) as excinfo:
+        build_change_set(new)
+    text = str(excinfo.value)
+    # Every tied directory is named; the first name is not silently chosen.
+    assert "run-a" in text and "run-b" in text
+    assert "2026-01-02T00:00:00Z" in text
+    assert "--previous" in text
+
+
+def test_auto_pairing_requires_a_recorded_created_at_on_the_new_run(tmp_path):
+    _pairing_run(tmp_path, "run-prev", run_id="run-prev", created_at="2026-01-01T00:00:00Z")
+    new = _write_run(
+        tmp_path,
+        _snapshot(run_id="run-new"),
+        name="run-new",
+        manifest={"experiment_id": "buck", "run_id": "run-new"},
+    )
+
+    with pytest.raises(ChangeSetError) as excinfo:
+        build_change_set(new)
+    text = str(excinfo.value)
+    assert "created_at" in text
+    assert "--previous" in text
+
+    # An unparseable timestamp is refused the same way, not treated as oldest.
+    (new / "manifest.json").write_text(
+        json.dumps(
+            {"experiment_id": "buck", "run_id": "run-new", "created_at": "yesterday"}
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ChangeSetError) as excinfo:
+        build_change_set(new)
+    assert "created_at" in str(excinfo.value)
+
+
+def test_an_explicit_previous_wins_over_the_auto_paired_run(tmp_path):
+    explicit = _pairing_run(
+        tmp_path,
+        "run-explicit",
+        run_id="run-explicit",
+        created_at="2026-01-01T00:00:00Z",
+    )
+    _pairing_run(tmp_path, "run-newer", run_id="run-newer", created_at="2026-01-02T00:00:00Z")
+    new = _write_run(
+        tmp_path,
+        _snapshot(run_id="run-new"),
+        name="run-new",
+        manifest=_manifest(created_at="2026-01-03T00:00:00Z", run_id="run-new"),
+    )
+
+    automatic = build_change_set(new)
+    chosen = build_change_set(new, explicit)
+
+    assert automatic["from"]["run_id"] == "run-newer"
+    assert chosen["from"]["run_id"] == "run-explicit"
+    # Explicit mode reports that nothing was searched, with every count zero.
+    assert chosen["pairing"] == {
+        "rule": "explicit",
+        "search_root": None,
+        "candidates_examined": 0,
+        "candidates_unreadable": 0,
+        "selected_run_id": None,
+        "reason": None,
+    }
+
+
+def test_auto_pairing_counts_children_whose_experiment_cannot_be_read(tmp_path):
+    nameless = _snapshot(run_id="run-nameless")
+    nameless.pop("experiment_id")
+    _write_run(tmp_path, nameless, name="run-nameless")
+    _write_run(tmp_path, None, name="run-no-snapshot")
+    # A plain file is not a run directory and is not counted at all.
+    (tmp_path / "notes.txt").write_text("not a run", encoding="utf-8")
+    _pairing_run(tmp_path, "run-prev", run_id="run-prev", created_at="2026-01-01T00:00:00Z")
+    new = _write_run(
+        tmp_path,
+        _snapshot(run_id="run-new"),
+        name="run-new",
+        manifest=_manifest(created_at="2026-01-02T00:00:00Z", run_id="run-new"),
+    )
+
+    document = build_change_set(new)
+
+    assert document["pairing"]["candidates_unreadable"] == 2
+    assert document["pairing"]["candidates_examined"] == 1
+    assert document["from"]["run_id"] == "run-prev"
+
+
+def test_auto_pairing_skips_a_candidate_with_an_unparseable_created_at(tmp_path):
+    _pairing_run(tmp_path, "run-prev", run_id="run-prev", created_at="2026-01-01T00:00:00Z")
+    _pairing_run(tmp_path, "run-garbled", run_id="run-garbled", created_at="yesterday")
+    new = _write_run(
+        tmp_path,
+        _snapshot(run_id="run-new"),
+        name="run-new",
+        manifest=_manifest(created_at="2026-01-02T00:00:00Z", run_id="run-new"),
+    )
+
+    document = build_change_set(new)
+
+    assert document["from"]["run_id"] == "run-prev"
+    assert document["pairing"]["candidates_examined"] == 2
+
+
+def test_the_summary_states_which_pairing_rule_was_used(tmp_path, capsys):
+    explicit = _pairing_run(
+        tmp_path,
+        "run-explicit",
+        run_id="run-explicit",
+        created_at="2026-01-01T00:00:00Z",
+    )
+    _pairing_run(tmp_path, "run-newer", run_id="run-newer", created_at="2026-01-02T00:00:00Z")
+    new = _write_run(
+        tmp_path,
+        _snapshot(run_id="run-new"),
+        name="run-new",
+        manifest=_manifest(created_at="2026-01-03T00:00:00Z", run_id="run-new"),
+    )
+
+    assert main(["change-set", str(new)]) == 0
+    automatic_text = capsys.readouterr().out
+    assert "pairing: automatic (most recent earlier run of the same experiment)" in automatic_text
+    assert "from -> to:" in automatic_text
+
+    assert main(["change-set", str(new), "--previous", str(explicit)]) == 0
+    explicit_text = capsys.readouterr().out
+    assert "pairing: explicit" in explicit_text
+    assert "from -> to:" in explicit_text
